@@ -1,6 +1,6 @@
 from alembic import context
 
-from app.authModal import MemberAvailableBalanceSnapshot
+from app.authModal import ResolutionRecord, SanghaTransaction, SupportRequest
 from app.dbconnection import Base, engine
 
 config = context.config

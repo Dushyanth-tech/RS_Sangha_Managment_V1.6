@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import {
   Bell,
   Building2,
@@ -11,6 +11,7 @@ import {
   Moon,
   Palette,
   Save,
+  Settings2,
   ShieldCheck,
   Sun,
   Upload,
@@ -18,7 +19,7 @@ import {
 } from "lucide-react";
 import api from "../../../../api/axiosInstance";
 import PasswordResetModal from "../../../../Common_Component/PasswordResetModal";
-import { useTheme } from "../../../../Common_Component/ThemeContext";
+import { useTheme } from "../../../../Common_Component/themeContext";
 import {
   applySettingsPreferences,
   getSettingsPreferences,
@@ -27,27 +28,22 @@ import {
 import "./SettingsPage.css";
 
 const NOTIFICATION_OPTIONS = [
-  ["payment_reminders", "Payment reminders", "Contribution and payment confirmations"],
-  ["attendance_notifications", "Attendance updates", "Attendance changes and related fines"],
-  ["emergency_request_updates", "Emergency request updates", "Request decisions and disbursements"],
-  ["loan_repayment_reminders", "Loan repayment updates", "Repayment and outstanding-balance updates"],
   ["account_verification_updates", "Account verification", "Verification requests and decisions"],
   ["important_announcements", "Important announcements", "Sangha and service announcements"],
 ];
 
+const SETTINGS_SECTIONS = [
+  ["profile", "Profile", UserRound],
+  ["security", "Security", KeyRound],
+  ["notifications", "Notifications", Bell],
+  ["appearance", "Appearance", Palette],
+  ["financial", "Financial details", CreditCard],
+  ["sangha", "Sangha", Building2],
+  ["account", "Account", ShieldCheck],
+];
+
 const errorMessage = (error) =>
   error?.response?.data?.detail || error?.message || "Something went wrong. Please try again.";
-
-function maskPhone(phone) {
-  const value = String(phone || "");
-  const digitCount = (value.match(/\d/g) || []).length;
-  let digitIndex = 0;
-  return value.replace(/\d/g, (digit) => {
-    const masked = digitIndex < digitCount - 3;
-    digitIndex += 1;
-    return masked ? "X" : digit;
-  });
-}
 
 function readStoredUser() {
   try {
@@ -90,9 +86,16 @@ function SettingRow({ title, description, checked, onChange, disabled = false })
   );
 }
 
-function SettingsSection({ id, icon: Icon, title, description, children }) {
+function SettingsSection({ id, icon: Icon, title, description, hidden, children }) {
   return (
-    <section className="settings-card" id={id} aria-labelledby={`${id}-title`}>
+    <section
+      className="settings-card"
+      id={id}
+      aria-labelledby={`${id}-title`}
+      role="tabpanel"
+      tabIndex={0}
+      hidden={hidden}
+    >
       <div className="settings-card__heading">
         <span className="settings-card__icon"><Icon size={19} /></span>
         <div>
@@ -109,6 +112,8 @@ export default function SettingsPage({ onLogout, onProfileUpdated, user }) {
   const { theme, setTheme } = useTheme();
   const [storedUser, setStoredUser] = useState(() => user || readStoredUser());
   const role = String(storedUser.role || "member").toLowerCase();
+  const canManageSanghas = role === "admin" || role === "superadmin";
+  const [activeSection, setActiveSection] = useState("profile");
   const [profile, setProfile] = useState(null);
   const [profileLoading, setProfileLoading] = useState(true);
   const [accountStatus, setAccountStatus] = useState(null);
@@ -126,17 +131,18 @@ export default function SettingsPage({ onLogout, onProfileUpdated, user }) {
   });
   const [passwordSaving, setPasswordSaving] = useState(false);
   const [passwordResetOpen, setPasswordResetOpen] = useState(false);
-  const [passwordResetPhone, setPasswordResetPhone] = useState("");
-  const [passwordResetOtp, setPasswordResetOtp] = useState("");
   const [preferences, setPreferences] = useState(null);
   const [preferencesSaving, setPreferencesSaving] = useState(false);
   const [preferencesError, setPreferencesError] = useState("");
   const [sanghas, setSanghas] = useState([]);
   const [sanghasLoading, setSanghasLoading] = useState(true);
-  const [sanghaDrafts, setSanghaDrafts] = useState({});
+  const [selectedSanghaId, setSelectedSanghaId] = useState("");
+  const [selectedSangha, setSelectedSangha] = useState(null);
+  const [sanghaDraft, setSanghaDraft] = useState(null);
+  const [sanghaDetailsLoading, setSanghaDetailsLoading] = useState(false);
   const [sanghaError, setSanghaError] = useState("");
   const [sanghaMessage, setSanghaMessage] = useState("");
-  const [sanghaSaving, setSanghaSaving] = useState(null);
+  const [sanghaSaving, setSanghaSaving] = useState(false);
   const [formMessage, setFormMessage] = useState("");
   const [formError, setFormError] = useState("");
   const [appearance, setAppearance] = useState(getSettingsPreferences);
@@ -146,6 +152,10 @@ export default function SettingsPage({ onLogout, onProfileUpdated, user }) {
     () => profile?.profile?.fullname || storedUser.fullname || "Your account",
     [profile, storedUser.fullname],
   );
+
+  useLayoutEffect(() => {
+    window.scrollTo(0, 0);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -184,14 +194,6 @@ export default function SettingsPage({ onLogout, onProfileUpdated, user }) {
         const response = await api.get("/me/settings/sanghas");
         if (!active) return;
         setSanghas(response.data || []);
-        setSanghaDrafts(
-          Object.fromEntries((response.data || []).map((sangha) => [sangha.id, {
-            name: sangha.name || "",
-            address: sangha.address || "",
-            city: sangha.city || "",
-            state: sangha.state || "",
-          }])),
-        );
       } catch (error) {
         if (active) setSanghaError(errorMessage(error));
       } finally {
@@ -219,6 +221,45 @@ export default function SettingsPage({ onLogout, onProfileUpdated, user }) {
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (!canManageSanghas || !selectedSanghaId) {
+      setSelectedSangha(null);
+      setSanghaDraft(null);
+      setSanghaDetailsLoading(false);
+      return undefined;
+    }
+
+    let active = true;
+    setSelectedSangha(null);
+    setSanghaDraft(null);
+    setSanghaDetailsLoading(true);
+    api.get(`/admin/sanghas/${selectedSanghaId}/details`)
+      .then((response) => {
+        if (!active) return;
+        const sangha = response.data?.sangha;
+        if (!sangha || String(sangha.id) !== selectedSanghaId) {
+          throw new Error("Sangha details could not be loaded.");
+        }
+        setSelectedSangha(sangha);
+        setSanghaDraft({
+          name: sangha.name || "",
+          address: sangha.address || "",
+          city: sangha.city || "",
+          state: sangha.state || "",
+        });
+      })
+      .catch((error) => {
+        if (active) setSanghaError(errorMessage(error));
+      })
+      .finally(() => {
+        if (active) setSanghaDetailsLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [canManageSanghas, selectedSanghaId]);
 
   useEffect(() => () => {
     if (photo) URL.revokeObjectURL(photo);
@@ -306,19 +347,8 @@ export default function SettingsPage({ onLogout, onProfileUpdated, user }) {
   };
 
   const openPasswordReset = () => {
-    const phoneNumber = profile?.profile?.phone || storedUser.phone || "";
-    if (!phoneNumber) {
-      setFormError("A registered phone number is required. Add one to your profile before resetting your password.");
-      return;
-    }
-    const generatedOtp = String(Math.floor(100000 + Math.random() * 900000));
     setFormError("");
-    setPasswordResetPhone(phoneNumber);
-    setPasswordResetOtp(generatedOtp);
     setPasswordResetOpen(true);
-    window.setTimeout(() => {
-      window.alert(`Development OTP for ${maskPhone(phoneNumber)}: ${generatedOtp}`);
-    }, 0);
   };
 
   const saveNotifications = async () => {
@@ -339,40 +369,51 @@ export default function SettingsPage({ onLogout, onProfileUpdated, user }) {
     }
   };
 
-  const updateSanghaDraft = (id, field, value) => {
-    setSanghaDrafts((current) => ({
-      ...current,
-      [id]: { ...current[id], [field]: value },
-    }));
-  };
-
-  const saveSangha = async (sangha) => {
+  const selectSangha = (event) => {
+    setSelectedSanghaId(event.target.value);
+    setSelectedSangha(null);
+    setSanghaDraft(null);
+    setSanghaDetailsLoading(Boolean(event.target.value));
     setSanghaError("");
     setSanghaMessage("");
-    setSanghaSaving(sangha.id);
-    const draft = sanghaDrafts[sangha.id];
+  };
+
+  const saveSangha = async (event) => {
+    event.preventDefault();
+    if (!selectedSangha || !sanghaDraft) return;
+
+    setSanghaError("");
+    setSanghaMessage("");
+    const fields = ["name", "address", "city", "state"];
     const changed = Object.fromEntries(
-      Object.entries(draft).filter(([field, value]) => value !== (sangha[field] || "")),
+      fields
+        .filter((field) => sanghaDraft[field] !== (selectedSangha[field] || ""))
+        .map((field) => [field, sanghaDraft[field]]),
     );
     if (!Object.keys(changed).length) {
       setSanghaMessage("Sangha details are already up to date.");
-      setSanghaSaving(null);
       return;
     }
+
+    setSanghaSaving(true);
     try {
-      const response = await api.patch(`/sanghas/${sangha.id}`, changed);
+      const response = await api.patch(`/sanghas/${selectedSangha.id}`, changed);
+      const updated = { ...selectedSangha, ...response.data };
+      setSelectedSangha(updated);
+      setSanghaDraft({
+        name: updated.name || "",
+        address: updated.address || "",
+        city: updated.city || "",
+        state: updated.state || "",
+      });
       setSanghas((current) => current.map((item) =>
-        item.id === sangha.id ? { ...item, ...response.data } : item,
+        item.id === selectedSangha.id ? { ...item, name: updated.name } : item,
       ));
-      setSanghaDrafts((current) => ({
-        ...current,
-        [sangha.id]: { ...current[sangha.id], ...response.data },
-      }));
       setSanghaMessage("Sangha details were saved.");
     } catch (error) {
       setSanghaError(errorMessage(error));
     } finally {
-      setSanghaSaving(null);
+      setSanghaSaving(false);
     }
   };
 
@@ -397,15 +438,50 @@ export default function SettingsPage({ onLogout, onProfileUpdated, user }) {
           : "Not verified"
     : "Unavailable";
 
+  const handleSectionKeyDown = (event) => {
+    const currentIndex = SETTINGS_SECTIONS.findIndex(([id]) => id === activeSection);
+    let nextIndex;
+    switch (event.key) {
+      case "ArrowRight":
+        nextIndex = (currentIndex + 1) % SETTINGS_SECTIONS.length;
+        break;
+      case "ArrowLeft":
+        nextIndex = (currentIndex - 1 + SETTINGS_SECTIONS.length) % SETTINGS_SECTIONS.length;
+        break;
+      case "Home":
+        nextIndex = 0;
+        break;
+      case "End":
+        nextIndex = SETTINGS_SECTIONS.length - 1;
+        break;
+      default:
+        return;
+    }
+
+    event.preventDefault();
+    const nextId = SETTINGS_SECTIONS[nextIndex][0];
+    setActiveSection(nextId);
+    document.getElementById(`settings-tab-${nextId}`)?.focus();
+  };
+
   return (
-    <div className="settings-page">
+    <div className={`settings-page settings-page--${role}`}>
       <header className="settings-page__header">
-        <div>
-          <span className="settings-page__eyebrow">ACCOUNT</span>
-          <h1>Settings</h1>
-          <p>Manage your profile, security, preferences, and Sangha information.</p>
+        <div className="settings-page__intro">
+          <span className="settings-page__icon" aria-hidden="true">
+            <Settings2 size={19} />
+          </span>
+          <div>
+            <h1>Settings</h1>
+            <p>Manage your profile, security, and Sangha preferences.</p>
+          </div>
         </div>
-        <span className="settings-role">{role.replace(/^./, (letter) => letter.toUpperCase())} account</span>
+        <div className="settings-page__meta">
+          <span className="settings-role">
+            <ShieldCheck size={15} />
+            {role.replace(/^./, (letter) => letter.toUpperCase())} account
+          </span>
+        </div>
       </header>
 
       {(formMessage || formError) && (
@@ -416,17 +492,28 @@ export default function SettingsPage({ onLogout, onProfileUpdated, user }) {
       )}
 
       <div className="settings-layout">
-        <nav className="settings-nav" aria-label="Settings sections">
-          {[
-            ["profile", "Profile", UserRound],
-            ["security", "Security", KeyRound],
-            ["notifications", "Notifications", Bell],
-            ["appearance", "Appearance", Palette],
-            ["financial", "Financial details", CreditCard],
-            ["sangha", "Sangha", Building2],
-            ["account", "Account", ShieldCheck],
-          ].map(([id, label, Icon]) => (
-            <a key={id} href={`#settings-${id}`}><Icon size={17} />{label}</a>
+        <nav
+          className="settings-nav"
+          role="tablist"
+          aria-label="Settings sections"
+          aria-orientation="horizontal"
+          onKeyDown={handleSectionKeyDown}
+        >
+          {SETTINGS_SECTIONS.map(([id, label, Icon]) => (
+            <button
+              key={id}
+              id={`settings-tab-${id}`}
+              className={`settings-nav__item${activeSection === id ? " is-active" : ""}`}
+              type="button"
+              role="tab"
+              aria-selected={activeSection === id}
+              aria-controls={`settings-${id}`}
+              tabIndex={activeSection === id ? 0 : -1}
+              onClick={() => setActiveSection(id)}
+            >
+              <Icon size={17} aria-hidden="true" />
+              <span>{label}</span>
+            </button>
           ))}
         </nav>
 
@@ -436,6 +523,7 @@ export default function SettingsPage({ onLogout, onProfileUpdated, user }) {
             icon={UserRound}
             title="Profile"
             description="Update your display name and profile photo."
+            hidden={activeSection !== "profile"}
           >
             {profileError && <p className="settings-inline-error" role="alert">{profileError}</p>}
             <div className="settings-profile">
@@ -486,7 +574,8 @@ export default function SettingsPage({ onLogout, onProfileUpdated, user }) {
             id="settings-security"
             icon={KeyRound}
             title="Security"
-            description="Change your password with your current password, or reset it if you forgot it."
+            description="Manage your password and account security."
+            hidden={activeSection !== "security"}
           >
             <form className="settings-form settings-password-form" onSubmit={changePassword}>
               <label>
@@ -523,6 +612,7 @@ export default function SettingsPage({ onLogout, onProfileUpdated, user }) {
             icon={Bell}
             title="Notifications"
             description="Choose which in-app updates appear in your notifications."
+            hidden={activeSection !== "notifications"}
           >
             {preferencesError && <p className="settings-inline-error" role="alert">{preferencesError}</p>}
             {preferences ? (
@@ -566,6 +656,7 @@ export default function SettingsPage({ onLogout, onProfileUpdated, user }) {
             icon={Palette}
             title="Appearance"
             description="Choose how the application is displayed on this device."
+            hidden={activeSection !== "appearance"}
           >
             <form className="settings-form" onSubmit={saveAppearance}>
               <label>
@@ -606,6 +697,7 @@ export default function SettingsPage({ onLogout, onProfileUpdated, user }) {
             icon={CreditCard}
             title="Financial details"
             description="Review the saved bank information associated with your profile."
+            hidden={activeSection !== "financial"}
           >
             <div className="settings-data-grid">
               <div><span>Account holder</span><strong>{profileLoading ? "Loading…" : profile?.banking?.account_holder_name || "Not provided"}</strong></div>
@@ -623,43 +715,86 @@ export default function SettingsPage({ onLogout, onProfileUpdated, user }) {
           <SettingsSection
             id="settings-sangha"
             icon={Building2}
-            title="Sangha"
-            description={role === "member" ? "Your assigned Sangha details." : "Review or update Sangha details you are permitted to manage."}
+            title="Sangha Details"
+            description={canManageSanghas
+              ? "Select and update a Sangha you are permitted to manage."
+              : role === "member" ? "Your assigned Sangha details." : "Review your assigned Sangha details."}
+            hidden={activeSection !== "sangha"}
           >
             {sanghaError && <p className="settings-inline-error" role="alert">{sanghaError}</p>}
             {sanghaMessage && <p className="settings-inline-success" role="status">{sanghaMessage}</p>}
-            {sanghas.length ? sanghas.map((sangha) => (
+            {canManageSanghas ? (
+              <>
+                <label className="settings-sangha-selector">
+                  Select Sangha
+                  <select
+                    value={selectedSanghaId}
+                    onChange={selectSangha}
+                    disabled={sanghasLoading || !sanghas.length || sanghaSaving}
+                  >
+                    <option value="">Select a Sangha</option>
+                    {sanghas.map((sangha) => (
+                      <option key={sangha.id} value={sangha.id}>{sangha.name}</option>
+                    ))}
+                  </select>
+                </label>
+                {sanghasLoading ? (
+                  <p className="settings-muted" role="status">Loading Sanghas…</p>
+                ) : !sanghas.length ? (
+                  <p className="settings-muted">
+                    {sanghaError ? "Sangha information could not be loaded." : "No Sanghas are assigned to your account."}
+                  </p>
+                ) : selectedSanghaId && sanghaDetailsLoading ? (
+                  <p className="settings-muted settings-sangha-loading" role="status">
+                    <LoaderCircle className="settings-spin" size={16} />
+                    Loading Sangha details…
+                  </p>
+                ) : selectedSangha && sanghaDraft ? (
+                  <form className="settings-form settings-sangha-form" onSubmit={saveSangha}>
+                    {[
+                      ["name", "Sangha Name", 50],
+                      ["address", "Address", 255],
+                      ["city", "City", 20],
+                      ["state", "State", 20],
+                    ].map(([field, label, maxLength]) => (
+                      <label key={field}>
+                        {label}
+                        <input
+                          required
+                          value={sanghaDraft[field]}
+                          onChange={(event) => setSanghaDraft((current) => ({
+                            ...current,
+                            [field]: event.target.value,
+                          }))}
+                          maxLength={maxLength}
+                          disabled={sanghaSaving}
+                        />
+                      </label>
+                    ))}
+                    <div className="settings-form__actions">
+                      <button className="settings-button" type="submit" disabled={sanghaSaving}>
+                        {sanghaSaving ? <LoaderCircle className="settings-spin" size={16} /> : <Save size={16} />}
+                        Save Sangha Details
+                      </button>
+                    </div>
+                  </form>
+                ) : selectedSanghaId && !sanghaError ? (
+                  <p className="settings-muted">Select a Sangha to view its details.</p>
+                ) : !selectedSanghaId ? (
+                  <p className="settings-muted">Choose a Sangha to view or edit its details.</p>
+                ) : null}
+              </>
+            ) : sanghas.length ? sanghas.map((sangha) => (
               <div className="settings-sangha" key={sangha.id}>
                 <div className="settings-sangha__title">
                   <div><strong>{sangha.name}</strong><span>Code: {sangha.code || "—"}</span></div>
                   <span>{sangha.membersCount ?? 0} members</span>
                 </div>
-                {sangha.canEdit ? (
-                  <>
-                    <div className="settings-form settings-sangha-form">
-                      {["name", "address", "city", "state"].map((field) => (
-                        <label key={field}>
-                          {field[0].toUpperCase() + field.slice(1)}
-                          <input
-                            value={sanghaDrafts[sangha.id]?.[field] || ""}
-                            onChange={(event) => updateSanghaDraft(sangha.id, field, event.target.value)}
-                            maxLength={field === "address" ? 255 : 100}
-                          />
-                        </label>
-                      ))}
-                    </div>
-                    <button className="settings-button settings-button--quiet" type="button" onClick={() => saveSangha(sangha)} disabled={sanghaSaving === sangha.id}>
-                      {sanghaSaving === sangha.id ? <LoaderCircle className="settings-spin" size={16} /> : <Save size={16} />}
-                      Save Sangha details
-                    </button>
-                  </>
-                ) : (
-                  <div className="settings-data-grid">
-                    <div><span>Address</span><strong>{sangha.address || "Not provided"}</strong></div>
-                    <div><span>City</span><strong>{sangha.city || "Not provided"}</strong></div>
-                    <div><span>State</span><strong>{sangha.state || "Not provided"}</strong></div>
-                  </div>
-                )}
+                <div className="settings-data-grid">
+                  <div><span>Address</span><strong>{sangha.address || "Not provided"}</strong></div>
+                  <div><span>City</span><strong>{sangha.city || "Not provided"}</strong></div>
+                  <div><span>State</span><strong>{sangha.state || "Not provided"}</strong></div>
+                </div>
               </div>
             )) : sanghasLoading ? (
               <p className="settings-muted">Loading Sangha details…</p>
@@ -675,6 +810,7 @@ export default function SettingsPage({ onLogout, onProfileUpdated, user }) {
             icon={ShieldCheck}
             title="Account"
             description="Review current account status and available account controls."
+            hidden={activeSection !== "account"}
           >
             {statusError && <p className="settings-inline-error" role="alert">{statusError}</p>}
             <div className="settings-data-grid">
@@ -702,10 +838,8 @@ export default function SettingsPage({ onLogout, onProfileUpdated, user }) {
       </div>
       {passwordResetOpen && (
         <PasswordResetModal
-          phone={passwordResetPhone}
-          initialOtp={passwordResetOtp}
+          initialPhone={profile?.profile?.phone || storedUser.phone || ""}
           onClose={() => setPasswordResetOpen(false)}
-          onSuccess={(message) => setFormMessage(message)}
         />
       )}
     </div>

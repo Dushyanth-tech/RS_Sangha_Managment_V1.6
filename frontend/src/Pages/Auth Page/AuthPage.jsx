@@ -2,7 +2,7 @@ import { useCallback, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import api from "../../api/axiosInstance";
 import PasswordResetModal from "../../Common_Component/PasswordResetModal";
-// import GoogleSignInButton from "./GoogleSignInButton";
+import GoogleSignInButton from "./GoogleSignInButton";
 import "./AuthPage.css";
 import decorImage from "../../assets/buddha-sunset.png";
 /* ---------- tiny inline icons (no external icon lib needed) ---------- */
@@ -212,19 +212,23 @@ export default function AuthPage() {
       <div className="auth__left">
         <div className="auth__header">
           <div className="auth__mark" aria-hidden="true">
-            {/* replace with your logo */}R
+            RS
+          </div>
+          <div className="auth__brand-copy">
+            <strong>RS Associates</strong>
+            <span>Sangha Management</span>
           </div>
         </div>
 
         <h1 className="auth__slogan">
           {mode === "login"
             ? "Welcome back"
-            : "Hello user, welcome to R S Sangha Management"}
+            : "A better way to stay connected"}
         </h1>
         <p className="auth__subtext">
           {mode === "login"
             ? "Sign in to pick up right where you left off."
-            : "Create your account to get started with us."}
+            : "Create your account to connect with your Sangha and get started."}
         </p>
 
         <div className="auth__card">
@@ -293,11 +297,11 @@ export default function AuthPage() {
                 <span>or</span>
               </div>
 
-              {/* <GoogleSignInButton
+              <GoogleSignInButton
                 mode="login"
                 onCredential={handleGoogleCredential}
                 disabled={googleLoading}
-              /> */}
+              />
               {googleLoading && <p className="auth__google-status" role="status">Signing in with Google…</p>}
 
               <p className="auth__foot">
@@ -376,11 +380,11 @@ export default function AuthPage() {
                 <span>or</span>
               </div>
 
-              {/* <GoogleSignInButton
+              <GoogleSignInButton
                 mode="signup"
                 onCredential={handleGoogleCredential}
                 disabled={googleLoading}
-              /> */}
+              />
               {googleLoading && <p className="auth__google-status" role="status">Creating your account…</p>}
 
               <p className="auth__foot">
@@ -409,26 +413,20 @@ export default function AuthPage() {
         <div className="auth__decor-overlay" aria-hidden="true" />
 
         <div className="auth__decor-content">
-          <p className="auth__decor-eyebrow">R S Sangha Management</p>
+          <p className="auth__decor-eyebrow">A shared space for your Sangha</p>
           <p className="auth__decor-quote">
-            "Simplicity is the ultimate sophistication."
+            "Stronger communities start with staying connected."
           </p>
           <ul className="auth__decor-list">
-            <li>Organised, always in one place.</li>
-            <li>Built for how you actually work.</li>
-            <li>Trusted by people who value their time.</li>
+            <li>Keep member records organised.</li>
+            <li>Stay connected with your Sangha.</li>
+            <li>Keep Sangha information organised.</li>
           </ul>
         </div>
       </div>
       {passwordResetOpen && (
         <PasswordResetModal
-          phone=""
-          initialOtp=""
           onClose={() => setPasswordResetOpen(false)}
-          onSuccess={() => {
-            setLogin((current) => ({ ...current, password: "" }));
-            setLoginError("");
-          }}
         />
       )}
     </div>

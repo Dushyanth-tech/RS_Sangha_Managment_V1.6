@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import api from "../../../../api/axiosInstance"; // ⚠️ verify this matches this file's actual depth
 import DataTable from "../../../../Common_Component/DataTable";
 
@@ -14,10 +14,8 @@ export default function SubadminRequests() {
   const [actingId, setActingId] = useState(null);
   const [error, setError] = useState("");
 
-  const fetchRequests = async () => {
+  const fetchRequests = useCallback(async () => {
     try {
-      setFetching(true);
-      setError("");
       const res = await api.get(`/admin-requests`);
       setRequests(res.data);
     } catch (err) {
@@ -26,11 +24,11 @@ export default function SubadminRequests() {
     } finally {
       setFetching(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    fetchRequests();
-  }, []);
+    void Promise.resolve().then(fetchRequests);
+  }, [fetchRequests]);
 
   const handleApprove = async (row) => {
     if (!window.confirm(`Approve ${row.candidate_name} as admin of ${row.sangha_name}?`)) return;

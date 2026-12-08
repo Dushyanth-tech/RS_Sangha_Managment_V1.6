@@ -1,4 +1,3 @@
-import React from "react";
 import {
   House,
   ShieldCheck,
@@ -9,6 +8,7 @@ import {
   Bell,
   PiggyBank,
   Settings,
+  LifeBuoy,
 } from "lucide-react";
 
 const NAV_ITEMS = [
@@ -21,6 +21,7 @@ const NAV_ITEMS = [
   { key: "notifications", label: "Manage Notifications", icon: Bell },
   { key: "activity-log", label: "Activity Log", icon: ClipboardList },
   { key: "settings", label: "Settings", icon: Settings },
+  { key: "help", label: "Help & Support", icon: LifeBuoy },
 ];
 
 export default function Sidebar({ activePage, onNavigate, collapsed, drawerOpen = false }) {

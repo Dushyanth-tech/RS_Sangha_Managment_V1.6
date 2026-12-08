@@ -3,7 +3,8 @@ import ReactDOM from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 import App from "./App";
 import "./responsive.css";
-import { initializeTheme, ThemeProvider } from "./Common_Component/ThemeContext";
+import { ThemeProvider } from "./Common_Component/ThemeProvider";
+import { initializeTheme } from "./Common_Component/themeUtils";
 import { applySettingsPreferences } from "./Pages/Dashboard/Member/settingsPreferences";
 
 initializeTheme();

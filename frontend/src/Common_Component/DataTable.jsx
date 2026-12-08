@@ -1,4 +1,3 @@
-import React from "react";
 
 /**
  * columns: [{ key, label, render?(row) }]

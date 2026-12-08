@@ -242,10 +242,14 @@ html[data-theme="dark"] .settings-forgot-password {
   border-color: transparent;
 }
 
-html[data-theme="dark"] button:not(.settings-toggle):not(.settings-forgot-password):not(.password-reset-visibility):not(.auth__link) {
+html[data-theme="dark"] button:not(.settings-toggle):not(.settings-forgot-password):not(.settings-nav__item):not(.settings-button):not(.password-reset-visibility):not(.auth__link):not(.auth__tab):not(.auth__submit):not(.field__toggle):not(.resolution-launcher__button):not(.resolution-add-btn):not(.resolution-modal__submit):not(.resolution-modal__cancel):not(.resolution-modal__close):not(.help-faq__question):not(.help-search__clear):not(.help-form__submit) {
   background-color: var(--button-primary);
-  color: var(--button-primary-text);
+  color: #111827 !important;
   border-color: var(--button-primary);
+}
+
+html[data-theme="dark"] button:not(.settings-toggle):not(.settings-forgot-password):not(.settings-nav__item):not(.settings-button):not(.password-reset-visibility):not(.auth__link):not(.auth__tab):not(.auth__submit):not(.field__toggle):not(.help-faq__question):not(.help-search__clear):not(.help-form__submit) * {
+  color: #111827 !important;
 }
 
 html[data-theme="dark"] .settings-button {

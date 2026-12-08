@@ -1,34 +1,22 @@
 from app.crypto import encrypt_value, decrypt_value, mask_last4, encrypt_bytes, decrypt_bytes, hash_value
-from fastapi import FastAPI, Depends, HTTPException, UploadFile, File, Form
-from fastapi.responses import Response, StreamingResponse
+from fastapi import FastAPI, Depends, HTTPException, UploadFile, File, Form, Request
+from fastapi.responses import Response
 # from fastapi.security import OAuth2PasswordRequestForm
 from fastapi.middleware.cors import CORSMiddleware
-from app.credit_score import calculate_internal_score
-from app.emergency_eligibility import evaluate_emergency_eligibility
-from app.authSchema import CreditScoreResponse, AttendanceSubmit, AttendanceUpdate
-from app.authSchema import NewUser, LoginUser, GoogleAuthRequest, NewSanghas, Search, AdminRequestCreate,AddAdminRequest,RemoveSanghasPayload,SanghaUpdate, ProfileWizardUpdate, NotificationCreate, ClearNotificationsRequest, SanghaSavingsAccountCreate, CibilUpdate, FundRequestCreate, FundRequestReview, FundRepaymentCreate, FundPaymentCreate, FundPaymentConfirm, FundPaymentReject, ContributionCreate, SettingsProfileUpdate, AuthenticatedPasswordChangeRequest, PasswordResetRequest, NotificationPreferencesUpdate
-from app.authSchema import (
-    MemberBankBalanceSnapshotCreateResponse,
-    MemberBankBalanceSnapshotResponse,
-    MemberAvailableBalanceSnapshotCreateResponse,
-    MemberAvailableBalanceSnapshotResponse,
-    EmploymentProfileUpdate,
-)
+from app.authSchema import ForgotPasswordRequest, VerifyResetOtpRequest, CompletePasswordResetRequest
+from app.authSchema import NewUser, LoginUser, GoogleAuthRequest, NewSanghas, Search, AdminRequestCreate,AddAdminRequest,RemoveSanghasPayload,SanghaUpdate, ProfileWizardUpdate, NotificationCreate, ClearNotificationsRequest, SanghaSavingsAccountCreate, SettingsProfileUpdate, AuthenticatedPasswordChangeRequest, PasswordResetRequest, NotificationPreferencesUpdate, EmploymentProfileUpdate
 from app.bank_balance import (
     BankBalanceSourceUnavailable,
     fetch_verified_member_balance,
 )
 from decimal import Decimal
 from app.authModal import (
-    User, Role, Sanghas, SubAdminRequest, RequestStatus, BankDetails, Notification,
-    NotificationRecipient, SanghaSavingsAccount, Loan, LoanRepayment,
-    LoanStatus, VerificationRequest,    FundRequest, FundRepayment, FundTransaction, FundRequestStatus,
-    NotificationType, RecipientRule, NotificationStatus, FundPayment, Contribution,
-    MemberBankBalanceSnapshot, MemberAvailableBalanceSnapshot,
-    UserNotificationPreferences,
-    AttendanceSession, AttendanceRecord,
+    User, Role, Sanghas, SubAdminRequest, RequestStatus, BankDetails, Notification, PasswordResetChallenge,
+    NotificationRecipient, SanghaSavingsAccount, VerificationRequest,
+    NotificationType, RecipientRule, NotificationStatus,
+    UserNotificationPreferences, SanghaTransaction,
 )
-from app.dbconnection import get_db, engine, Base
+from app.dbconnection import get_db
 from app.auth import create_access_token, hash_password, verify_password, get_current_user
 from app.google_auth import verify_google_credential
 from sqlalchemy import or_,func, select
@@ -38,24 +26,32 @@ from datetime import datetime, timezone, date, timedelta
 from fastapi import Query
 import re
 import json
-import os, uuid
-import calendar
+import os
 import hashlib
 import secrets
-from io import BytesIO
-
-from openpyxl import Workbook
-from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
-from openpyxl.comments import Comment
-from openpyxl.utils import get_column_letter
+import hmac
 
 app = FastAPI()
+from app.routers.resolutions import router as resolutions_router
+from app.routers.reports import router as reports_router
+from app.routers.support import router as support_router
+from app.routers.dashboard import router as dashboard_router
+app.include_router(resolutions_router)
+app.include_router(reports_router)
+app.include_router(support_router)
+app.include_router(dashboard_router)
 
 origins = [
     origin.strip()
     for origin in os.getenv("CORS_ORIGINS", "http://localhost:5173").split(",")
     if origin.strip()
 ]
+for origin in tuple(origins):
+    if re.fullmatch(r"https?://localhost(?::\d+)?", origin):
+        origins.append(origin.replace("localhost", "127.0.0.1", 1))
+    elif re.fullmatch(r"https?://127\.0\.0\.1(?::\d+)?", origin):
+        origins.append(origin.replace("127.0.0.1", "localhost", 1))
+origins = list(dict.fromkeys(origins))
 
 app.add_middleware(
     CORSMiddleware,
@@ -178,7 +174,6 @@ def get_overview_stats(
 # ---------------------------------------------------------------------
 @app.get("/admin/overview")
 def get_admin_overview(
-    weeks: int = Query(8, ge=1, le=26),
     sangha_id: int | None = None,
     db: Session = Depends(get_db),
     current_user_id=Depends(get_current_user),
@@ -198,130 +193,27 @@ def get_admin_overview(
     else:
         ids = managed_ids
 
-    # ---- week buckets (Monday-Sunday, India time), oldest -> newest ----
-    this_monday = _week_start(_today_ist())
-    week_starts = [this_monday - timedelta(weeks=i) for i in range(weeks - 1, -1, -1)]
-    buckets = {
-        w: {"contributions": ZERO, "repayments": ZERO, "interest": ZERO, "disbursed": ZERO}
-        for w in week_starts
-    }
-
-    savings_accounts, req_summary = [], {}
-    approvals = {"approvedAmount": ZERO, "disbursedAmount": ZERO, "repaidAmount": ZERO,
-                 "interestEarned": ZERO, "outstanding": ZERO}
-
-    if ids:
-        # ---- savings accounts + balances ----
-        accounts = (
-            db.query(SanghaSavingsAccount, Sanghas)
-            .join(Sanghas, Sanghas.id == SanghaSavingsAccount.sangha_id)
-            .filter(SanghaSavingsAccount.sangha_id.in_(ids))
-            .order_by(Sanghas.id)
-            .all()
-        )
-        savings_accounts = [
-            {"sanghaId": s.id, "sanghaName": s.name, "status": a.status, "balance": float(_balance(a))}
-            for a, s in accounts
-        ]
-
-        # ---- fund (loan) requests by status ----
-        rows = (
-            db.query(FundRequest.status, func.count(FundRequest.id),
-                     func.coalesce(func.sum(FundRequest.amount_requested), 0))
-            .filter(FundRequest.sangha_id.in_(ids))
-            .group_by(FundRequest.status)
-            .all()
-        )
-        req_summary = {st.value: (int(c), _d(amt)) for st, c, amt in rows}
-
-        # ---- money side of approvals ----
-        approved_like = (
-            FundRequestStatus.approved, FundRequestStatus.disbursed,
-            FundRequestStatus.repaying, FundRequestStatus.completed,
-        )
-        approvals["approvedAmount"] = _d(
-            db.query(func.coalesce(func.sum(FundRequest.amount_approved), 0))
-            .filter(FundRequest.sangha_id.in_(ids), FundRequest.status.in_(approved_like)).scalar()
-        )
-        approvals["disbursedAmount"] = _d(
-            db.query(func.coalesce(func.sum(FundRequest.amount_approved), 0))
-            .filter(FundRequest.sangha_id.in_(ids), FundRequest.disbursed_at.isnot(None)).scalar()
-        )
-        paid = (
-            db.query(func.coalesce(func.sum(FundRepayment.principal), 0),
-                     func.coalesce(func.sum(FundRepayment.interest), 0))
-            .filter(FundRepayment.sangha_id.in_(ids)).one()
-        )
-        approvals["repaidAmount"], approvals["interestEarned"] = _d(paid[0]), _d(paid[1])
-        active = (
-            db.query(FundRequest)
-            .filter(FundRequest.sangha_id.in_(ids), FundRequest.status.in_(ACTIVE_STATUSES)).all()
-        )
-        rm = _repaid_map(db, [r.id for r in active])
-        approvals["outstanding"] = sum((_outstanding_of(r, rm) for r in active), ZERO)
-
-        # ---- weekly money movement ----
-        ist = timedelta(hours=5, minutes=30)
-        start_utc = datetime.combine(week_starts[0], datetime.min.time()) - ist
-
-        def bucket_of(dt):
-            return _week_start((dt + ist).date())
-
-        txns = (
-            db.query(FundTransaction.kind, FundTransaction.amount, FundTransaction.created_at)
-            .filter(FundTransaction.sangha_id.in_(ids), FundTransaction.created_at >= start_utc).all()
-        )
-        key = {"disbursement": "disbursed", "repayment": "repayments", "interest": "interest"}
-        for kind, amount, created_at in txns:
-            b = buckets.get(bucket_of(created_at))
-            if b is not None and kind in key:
-                b[key[kind]] += _d(amount)
-
-        contribs = (
-            db.query(Contribution.amount, Contribution.reviewed_at)
-            .filter(Contribution.sangha_id.in_(ids), Contribution.status == "Confirmed",
-                    Contribution.reviewed_at.isnot(None), Contribution.reviewed_at >= start_utc).all()
-        )
-        for amount, reviewed_at in contribs:
-            b = buckets.get(bucket_of(reviewed_at))
-            if b is not None:
-                b["contributions"] += _d(amount)
-
-    weekly = []
-    for w in week_starts:
-        b = buckets[w]
-        money_in = b["contributions"] + b["repayments"] + b["interest"]
-        weekly.append({
-            "weekStart": w.isoformat(),
-            "label": f"{w:%d %b}",
-            "contributions": float(b["contributions"]),
-            "repayments": float(b["repayments"] + b["interest"]),
-            "disbursed": float(b["disbursed"]),
-            "moneyIn": float(money_in),
-            "moneyOut": float(b["disbursed"]),
-            "total": float(money_in + b["disbursed"]),
-        })
-
-    def cnt(*names):
-        return sum(req_summary.get(n, (0, ZERO))[0] for n in names)
+    accounts = (
+        db.query(SanghaSavingsAccount, Sanghas)
+        .join(Sanghas, Sanghas.id == SanghaSavingsAccount.sangha_id)
+        .filter(SanghaSavingsAccount.sangha_id.in_(ids))
+        .order_by(Sanghas.id)
+        .all()
+    ) if ids else []
+    savings_accounts = [
+        {"sanghaId": sangha.id, "sanghaName": sangha.name,
+         "status": account.status, "balance": float(_balance(account))}
+        for account, sangha in accounts
+    ]
 
     return {
-        "sanghas": [{"id": s.id, "name": s.name} for s in managed],   # for the Sangha picker
+        "sanghas": [{"id": sangha.id, "name": sangha.name} for sangha in managed],
         "selectedSanghaId": sangha_id,
         "savings": {
             "accountsCount": len(savings_accounts),
-            "totalBalance": float(sum((_d(a["balance"]) for a in savings_accounts), ZERO)),
+            "totalBalance": sum(a["balance"] for a in savings_accounts),
             "accounts": savings_accounts,
         },
-        "loanRequests": {
-            "total": cnt(*req_summary.keys()),
-            "pending": cnt("Pending", "Under Review"),
-            "approved": cnt("Approved", "Disbursed", "Repaying", "Completed"),
-            "rejected": cnt("Rejected"),
-            "totalRequestedAmount": float(sum((v[1] for v in req_summary.values()), ZERO)),
-        },
-        "loanApprovals": {k: float(v) for k, v in approvals.items()},
-        "weekly": weekly,
     }
 
 
@@ -355,6 +247,113 @@ def register_user(user: NewUser, db = Depends(get_db)):
     db.refresh(new_user)
 
     return {"message": "User registered successfully", "user_id": new_user.id}
+
+
+RESET_RESPONSE = {"detail": "If an account matches, a demo verification code is ready."}
+RESET_MAX_ATTEMPTS = 5
+
+
+def _reset_digest(value: str) -> str:
+    secret = os.getenv("SECRET_KEY")
+    if not secret:
+        raise HTTPException(status_code=503, detail="Password recovery is temporarily unavailable.")
+    return hmac.new(secret.encode(), value.encode(), hashlib.sha256).hexdigest()
+
+
+def _mask_reset_phone(phone: str) -> str:
+    digits = re.sub(r"\D", "", phone or "")
+    return f"{'*' * max(0, len(digits) - 4)}{digits[-4:]}" if digits else ""
+
+
+@app.post("/auth/forgot-password", status_code=202)
+def start_password_reset(payload: ForgotPasswordRequest, request: Request, db: Session = Depends(get_db)):
+    now = datetime.utcnow()
+    phone = payload.phone.strip()
+    user = db.query(User).filter(User.phone == phone).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="This phone number is not registered with RS-Sangha.")
+
+    identifier_hash = _reset_digest(phone)
+    ip = request.client.host if request.client else "unknown"
+    ip_hash = _reset_digest(ip)
+    challenge = db.query(PasswordResetChallenge).filter(
+        PasswordResetChallenge.identifier_hash == identifier_hash
+    ).with_for_update().first()
+
+    if challenge and challenge.otp_sent_at and (now - challenge.otp_sent_at).total_seconds() < 60:
+        return RESET_RESPONSE
+    recent_requests = db.query(PasswordResetChallenge).filter(
+        PasswordResetChallenge.requester_hash == ip_hash,
+        PasswordResetChallenge.last_request_at >= now - timedelta(hours=1),
+    ).count()
+    if recent_requests >= 10:
+        raise HTTPException(status_code=429, detail="Too many recovery requests. Please try again later.")
+
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    if challenge is None:
+        challenge = PasswordResetChallenge(identifier_hash=identifier_hash)
+        db.add(challenge)
+    challenge.requester_hash = ip_hash
+    challenge.last_request_at = now
+    challenge.user_id = user.id if user else None
+    challenge.otp_hash = _reset_digest(code) if user and user.phone else None
+    challenge.otp_expires_at = now + timedelta(minutes=5) if user and user.phone else None
+    challenge.otp_sent_at = now
+    challenge.attempts = 0
+    challenge.reset_token_hash = None
+    challenge.reset_token_expires_at = None
+    db.commit()
+
+    response = dict(RESET_RESPONSE)
+    response.update({"otp": code, "masked_phone": _mask_reset_phone(user.phone)})
+    return response
+
+
+@app.post("/auth/verify-reset-otp")
+def verify_password_reset_otp(payload: VerifyResetOtpRequest, db: Session = Depends(get_db)):
+    identifier_hash = _reset_digest(payload.phone.strip())
+    challenge = db.query(PasswordResetChallenge).filter(
+        PasswordResetChallenge.identifier_hash == identifier_hash
+    ).with_for_update().first()
+    now = datetime.utcnow()
+    if (not challenge or not challenge.otp_hash or not challenge.otp_expires_at
+        or challenge.otp_expires_at <= now or challenge.attempts >= RESET_MAX_ATTEMPTS
+        or not hmac.compare_digest(challenge.otp_hash, _reset_digest(payload.otp))):
+        if challenge and challenge.otp_hash and challenge.attempts < RESET_MAX_ATTEMPTS:
+            challenge.attempts += 1
+            if challenge.attempts >= RESET_MAX_ATTEMPTS:
+                challenge.otp_hash = None
+            db.commit()
+        raise HTTPException(status_code=400, detail="The code is invalid or expired. Request a new code and try again.")
+
+    token = secrets.token_urlsafe(48)
+    challenge.otp_hash = None
+    challenge.otp_expires_at = None
+    challenge.reset_token_hash = _reset_digest(token)
+    challenge.reset_token_expires_at = now + timedelta(minutes=10)
+    db.commit()
+    return {"reset_token": token, "expires_in": 600}
+
+
+@app.post("/auth/reset-password")
+def complete_password_reset(payload: CompletePasswordResetRequest, db: Session = Depends(get_db)):
+    token_hash = _reset_digest(payload.reset_token)
+    challenge = db.query(PasswordResetChallenge).filter(
+        PasswordResetChallenge.reset_token_hash == token_hash,
+        PasswordResetChallenge.reset_token_expires_at > datetime.utcnow(),
+    ).with_for_update().first()
+    if not challenge or not challenge.user_id:
+        raise HTTPException(status_code=400, detail="The password reset session is invalid or expired. Start again.")
+    user = db.query(User).filter(User.id == challenge.user_id).with_for_update().first()
+    if not user:
+        raise HTTPException(status_code=400, detail="The password reset session is invalid or expired. Start again.")
+    user.password = hash_password(payload.new_password)
+    challenge.reset_token_hash = None
+    challenge.reset_token_expires_at = None
+    challenge.otp_hash = None
+    challenge.otp_expires_at = None
+    db.commit()
+    return {"detail": "Your password has been reset. You can now sign in."}
 
 @app.post("/auth/login")
 def login_user(
@@ -512,6 +511,7 @@ def create_sangha(
         subadmin_id=None
     )
     db.add(new_sangha)
+    db.flush()
     db.commit()
     db.refresh(new_sangha)
 
@@ -613,47 +613,15 @@ def get_sangha_details(
     )
     member_ids = [m.id for m in members]
 
-    with_photo, received, outstanding = set(), {}, {}
+    with_photo = set()
     if member_ids:
         with_photo = {
             row[0] for row in db.query(User.id)
             .filter(User.id.in_(member_ids), User.profile_photo_image.isnot(None)).all()
         }
 
-        # money actually handed over to each member by this Sangha
-        for member_id, total, loans in (
-            db.query(
-                FundRequest.member_id,
-                func.coalesce(func.sum(FundRequest.amount_approved), 0),
-                func.count(FundRequest.id),
-            )
-            .filter(
-                FundRequest.sangha_id == sangha_id,
-                FundRequest.member_id.in_(member_ids),
-                FundRequest.disbursed_at.isnot(None),
-            )
-            .group_by(FundRequest.member_id)
-            .all()
-        ):
-            received[member_id] = (_d(total), int(loans))
-
-        # what each member still has to pay back
-        active = (
-            db.query(FundRequest)
-            .filter(
-                FundRequest.sangha_id == sangha_id,
-                FundRequest.member_id.in_(member_ids),
-                FundRequest.status.in_(ACTIVE_STATUSES),
-            )
-            .all()
-        )
-        repaid = _repaid_map(db, [r.id for r in active])
-        for r in active:
-            outstanding[r.member_id] = outstanding.get(r.member_id, ZERO) + _outstanding_of(r, repaid)
-
     members_out = []
     for m in members:
-        got, loans = received.get(m.id, (ZERO, 0))
         role = getattr(m.role, "value", m.role)
         members_out.append({
             "id": m.id,
@@ -663,9 +631,6 @@ def get_sangha_details(
             "isSubadmin": role == "subadmin" or m.id == sangha.subadmin_id,
             "joinedAt": utc_iso(m.sangha_joined_at),
             "hasPhoto": m.id in with_photo,
-            "receivedFromSangha": float(got),
-            "loansTaken": loans,
-            "outstanding": float(outstanding.get(m.id, ZERO)),
         })
 
     return {
@@ -685,10 +650,6 @@ def get_sangha_details(
         },
         "bank": bank,
         "members": members_out,
-        "totals": {
-            "receivedFromSangha": float(sum((v[0] for v in received.values()), ZERO)),
-            "outstanding": float(sum(outstanding.values(), ZERO)),
-        },
     }
 
 
@@ -928,6 +889,7 @@ def list_admins(db=Depends(get_db), current_user_id=Depends(get_current_user)):
             User.fullname,
             User.email,
             User.isActive,
+            User.admin_since,
             func.count(Sanghas.id).label("sangha_count"),
         )
         .outerjoin(Sanghas, Sanghas.admin_id == User.id)
@@ -941,6 +903,7 @@ def list_admins(db=Depends(get_db), current_user_id=Depends(get_current_user)):
             "id": r.id,
             "name": r.fullname,
             "email": r.email,
+            "adminSince": r.admin_since,
             "sanghaCount": r.sangha_count,
             "status": "active" if r.isActive else "inactive",
         }
@@ -1002,6 +965,8 @@ def add_admin(
     # UPDATE USERS TABLE
     # --------------------------------
 
+    if member.role != "admin":
+        member.admin_since = datetime.now(timezone.utc)
     member.role = "admin"
     # No member.sangha_id assignment — an admin's sanghas are derived from
     # Sanghas.admin_id (one-to-many), not stored on the User row.
@@ -1046,6 +1011,7 @@ def remove_admin(
     )
 
     admin.role = "member"
+    admin.admin_since = None
     db.commit()
 
     return {
@@ -1489,6 +1455,7 @@ def approve_admin_request(
     outgoing_admin_id = sangha.admin_id
 
     # Promote the proposed member to admin, replacing the current one on this sangha
+    member.admin_since = datetime.now(timezone.utc)
     member.role = "admin"
     sangha.admin_id = member.id
 
@@ -1500,6 +1467,7 @@ def approve_admin_request(
             remaining = db.query(Sanghas).filter(Sanghas.admin_id == outgoing_admin_id).count()
             if remaining == 0:
                 outgoing_admin.role = "member"
+                outgoing_admin.admin_since = None
 
     request_row.status = RequestStatus.approved
     request_row.reviewed_at = datetime.now(timezone.utc)
@@ -1649,6 +1617,20 @@ def delete_sangha(
     if current_user.role == "admin" and sangha.admin_id != current_user.id:
         raise HTTPException(403, "You can only delete a Sangha you manage.")
 
+    transaction_count = (
+        db.query(SanghaTransaction)
+        .filter(SanghaTransaction.sangha_id == sangha_id)
+        .count()
+    )
+    if transaction_count:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "This Sangha has saved financial transactions and cannot be deleted. "
+                "Its transaction history must be retained."
+            ),
+        )
+
     admin_id = sangha.admin_id
     subadmin_id = sangha.subadmin_id
 
@@ -1709,131 +1691,6 @@ async def upload_profile_photo(
 
 
 
-@app.post(
-    "/me/bank-balance/snapshots",
-    response_model=MemberBankBalanceSnapshotCreateResponse,
-)
-def create_member_bank_balance_snapshot(
-    db: Session = Depends(get_db),
-    current_user_id=Depends(get_current_user),
-):
-    """Record / refresh today's snapshot of the member's bank balance (users.bank_balance)."""
-    user = _load_user(db, current_user_id)
-    role = getattr(user.role, "value", user.role)
-    if role != "member":
-        raise HTTPException(
-            status_code=403,
-            detail="Only members can record their balance history.",
-        )
-
-    user = _lock_user(db, user.id)
-    try:
-        _, _, snapshot, created = _sync_balance_snapshots(db, user)
-        db.commit()
-        db.refresh(snapshot)
-    except SQLAlchemyError:
-        db.rollback()
-        raise HTTPException(status_code=500, detail="Unable to save the balance snapshot.")
-    return {"snapshot": snapshot, "created": created}
-
-
-@app.get(
-    "/me/bank-balance/history",
-    response_model=list[MemberBankBalanceSnapshotResponse],
-)
-def get_member_bank_balance_history(
-    days: int = Query(default=30, ge=1, le=3650),
-    db: Session = Depends(get_db),
-    current_user_id=Depends(get_current_user),
-):
-    """Return only the authenticated member's application balance history."""
-    user = _load_user(db, current_user_id)
-
-    role = getattr(user.role, "value", user.role)
-    if role != "member":
-        raise HTTPException(
-            status_code=403,
-            detail="Only members can view their available-balance history.",
-        )
-
-    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
-
-    return (
-        db.query(MemberBankBalanceSnapshot)
-        .filter(
-            MemberBankBalanceSnapshot.member_id == user.id,
-            MemberBankBalanceSnapshot.recorded_at >= cutoff,
-            MemberBankBalanceSnapshot.source == "RS-Sangha application",
-        )
-        .order_by(
-            MemberBankBalanceSnapshot.recorded_at.asc(),
-            MemberBankBalanceSnapshot.id.asc(),
-        )
-        .all()
-    )
-
-
-
-@app.post(
-    "/me/available-balance/snapshots",
-    response_model=MemberAvailableBalanceSnapshotCreateResponse,
-)
-def create_member_available_balance_snapshot(
-    db: Session = Depends(get_db),
-    current_user_id=Depends(get_current_user),
-):
-    """Record / refresh today's snapshot of the member's bank balance (users.bank_balance).
-    Called when the dashboard opens; the same row is also updated on every credit or debit."""
-    user = _load_user(db, current_user_id)
-    if user.role != "member":
-        raise HTTPException(status_code=403, detail="Only members can record balance history.")
-
-    user = _lock_user(db, user.id)
-    try:
-        snapshot, created, _, _ = _sync_balance_snapshots(db, user)
-        db.commit()
-        db.refresh(snapshot)
-    except SQLAlchemyError:
-        db.rollback()
-        raise HTTPException(status_code=500, detail="Unable to save the balance snapshot.")
-    return {"snapshot": snapshot, "created": created}
-
-
-@app.get(
-    "/me/available-balance/history",
-    response_model=list[MemberAvailableBalanceSnapshotResponse],
-)
-def get_member_available_balance_history(
-    days: int = Query(default=30, ge=1, le=3650),
-    db: Session = Depends(get_db),
-    current_user_id=Depends(get_current_user),
-):
-    user = _load_user(db, current_user_id)
-    if user.role != "member":
-        raise HTTPException(status_code=403, detail="Only members can view available balance history.")
-
-    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
-    try:
-        return (
-            db.query(MemberAvailableBalanceSnapshot)
-            .filter(
-                MemberAvailableBalanceSnapshot.member_id == user.id,
-                MemberAvailableBalanceSnapshot.recorded_at >= cutoff,
-            )
-            .order_by(
-                MemberAvailableBalanceSnapshot.recorded_at.asc(),
-                MemberAvailableBalanceSnapshot.id.asc(),
-            )
-            .all()
-        )
-    except SQLAlchemyError as exc:
-        db.rollback()
-        raise HTTPException(
-            status_code=500,
-            detail="Unable to load available balance history.",
-        ) from exc
-
-
 @app.get("/me/profile-wizard")
 def get_profile_wizard(db: Session = Depends(get_db), current_user_id=Depends(get_current_user)):
     user = db.query(User).filter(User.id == int(current_user_id)).first()
@@ -1873,10 +1730,6 @@ def _serialize_notification_preferences(preferences: UserNotificationPreferences
     return {
         "in_app_notifications": preferences.in_app_notifications,
         "email_notifications": preferences.email_notifications,
-        "payment_reminders": preferences.payment_reminders,
-        "attendance_notifications": preferences.attendance_notifications,
-        "emergency_request_updates": preferences.emergency_request_updates,
-        "loan_repayment_reminders": preferences.loan_repayment_reminders,
         "account_verification_updates": preferences.account_verification_updates,
         "important_announcements": preferences.important_announcements,
     }
@@ -2367,10 +2220,6 @@ def get_my_notifications(db: Session = Depends(get_db), current_user_id=Depends(
         .all()
     )
     preference_flags = {
-        "payment_reminders": preferences.payment_reminders,
-        "attendance_notifications": preferences.attendance_notifications,
-        "emergency_request_updates": preferences.emergency_request_updates,
-        "loan_repayment_reminders": preferences.loan_repayment_reminders,
         "account_verification_updates": preferences.account_verification_updates,
         "important_announcements": preferences.important_announcements,
     } if preferences else {}
@@ -3028,201 +2877,10 @@ def get_member_home_summary(
                 "status": account.status,
             }
 
-    # Not in your models yet: these stay None / 0 until you add the columns
-    # (or replace with a query on your future loans table).
-    cibil_score = getattr(user, "cibil_score", None)
-    outstanding_debt = getattr(user, "outstanding_debt", None) or 0
-
-    debts = _member_debts(db, user.id)
-    return {
-        "savings": savings,
-        "cibilScore": user.cibil_score,
-        "outstandingDebt": float(sum((d["outstanding"] for d in debts), ZERO)),
-        "interestDue": float(sum((d["interest"] for d in debts), ZERO)),
-        "interestRate": float(INTEREST_RATE_PERCENT),
-    }
-
-@app.get("/me/credit-score", response_model=CreditScoreResponse)
-def get_my_credit_score(
-    db: Session = Depends(get_db),
-    current_user_id=Depends(get_current_user),
-):
-    """RS-Sangha INTERNAL score for the logged-in member only. The member is taken from the JWT;
-    the request carries no member id, so nobody can ask for someone else's score."""
-    user = db.query(User).filter(User.id == int(current_user_id)).first()
-    if not user:
-        raise HTTPException(status_code=401, detail="User not found.")
-    if user.role != "member":
-        raise HTTPException(status_code=403, detail="Only members have an RS-Sangha score.")
-    try:
-        return calculate_internal_score(db, user, INTEREST_RATE_PERCENT)
-    except SQLAlchemyError as exc:
-        db.rollback()
-        raise HTTPException(status_code=500, detail="Unable to calculate your RS-Sangha score right now.") from exc
-
-
-@app.patch("/superadmin/members/{member_id}/cibil")
-def set_member_cibil(
-    member_id: int,
-    payload: CibilUpdate,
-    db: Session = Depends(get_db),
-    current_user_id=Depends(get_current_user),
-):
-    _require_member_access(db, current_user_id, member_id)
-
-    member = db.query(User).filter(User.id == member_id, User.role == "member").first()
-    if not member:
-        raise HTTPException(status_code=404, detail="Member not found.")
-
-    member.cibil_score = payload.score
-    member.cibil_updated_at = datetime.now(timezone.utc)
-    db.commit()
-
-    return {"detail": "CIBIL score updated", "cibilScore": member.cibil_score}
-
-# =====================================================================
-# SANGHA SAVINGS: member emergency money requests
-# =====================================================================
-
-ACTIVE_STATUSES = (FundRequestStatus.disbursed, FundRequestStatus.repaying)
-OPEN_STATUSES = (
-    FundRequestStatus.pending,
-    FundRequestStatus.under_review,
-    FundRequestStatus.approved,
-)
-ZERO = Decimal(0)
-
+    return {"savings": savings}
 
 def _d(value) -> Decimal:
     return Decimal(str(value if value is not None else 0))
-
-
-def _member_available_balance(requests) -> Decimal:
-    try:
-        active = (request for request in requests if request.status in ACTIVE_STATUSES)
-        balance = sum((_d(request.amount_approved) for request in active), ZERO)
-    except (ArithmeticError, TypeError, ValueError) as exc:
-        raise ValueError("Could not calculate the available balance.") from exc
-    if (
-        not balance.is_finite()
-        or balance.as_tuple().exponent < -2
-        or abs(balance) >= Decimal("10000000000000000")
-    ):
-        raise ValueError("Calculated available balance is outside the supported money range.")
-    return balance
-
-
-BALANCE_SNAPSHOT_SOURCE = "RS-Sangha application"
-
-
-def _lock_user(db: Session, member_id: int) -> User:
-    """Load the member's row and lock it until commit, so balance changes cannot overlap."""
-    user = (
-        db.query(User).filter(User.id == member_id)
-        .with_for_update().populate_existing().first()
-    )
-    if not user:
-        raise HTTPException(status_code=404, detail="Member not found.")
-    return user
-
-
-def _sync_balance_snapshots(db: Session, user: User):
-    """Write the member's CURRENT users.bank_balance into today's snapshot rows.
-    One row per member per day (IST) in both snapshot tables; the row is UPDATED every time the
-    balance changes, so the day always shows the latest balance. Caller commits."""
-    now = datetime.now(timezone.utc)
-    day = _today_ist()
-    balance = _d(user.bank_balance)
-
-    avail = (
-        db.query(MemberAvailableBalanceSnapshot)
-        .filter(
-            MemberAvailableBalanceSnapshot.member_id == user.id,
-            MemberAvailableBalanceSnapshot.snapshot_day == day,
-        )
-        .first()
-    )
-    avail_new = avail is None
-    if avail_new:
-        avail = MemberAvailableBalanceSnapshot(
-            member_id=user.id, balance=balance, recorded_at=now, snapshot_day=day,
-        )
-        db.add(avail)
-    else:
-        avail.balance = balance
-        avail.recorded_at = now
-
-    reference = f"application-available-balance:{day.isoformat()}"
-    bank = (
-        db.query(MemberBankBalanceSnapshot)
-        .filter(
-            MemberBankBalanceSnapshot.member_id == user.id,
-            MemberBankBalanceSnapshot.source == BALANCE_SNAPSHOT_SOURCE,
-            MemberBankBalanceSnapshot.source_reference == reference,
-        )
-        .first()
-    )
-    bank_new = bank is None
-    if bank_new:
-        bank = MemberBankBalanceSnapshot(
-            member_id=user.id, balance=balance, recorded_at=now,
-            source=BALANCE_SNAPSHOT_SOURCE, source_reference=reference,
-        )
-        db.add(bank)
-    else:
-        bank.balance = balance
-        bank.recorded_at = now
-
-    db.flush()
-    return avail, avail_new, bank, bank_new
-
-
-def _apply_balance_change(db: Session, member_id: int, delta: Decimal) -> User:
-    """Credit (+) or debit (-) users.bank_balance and refresh today's snapshot in the same
-    transaction. Refuses to take the balance below zero. Caller commits."""
-    user = _lock_user(db, member_id)
-    new_balance = _d(user.bank_balance) + _d(delta)
-    if new_balance < 0:
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                f"Insufficient bank balance. The member has {_d(user.bank_balance):,.2f} "
-                f"but {abs(_d(delta)):,.2f} must be debited."
-            ),
-        )
-    user.bank_balance = new_balance
-    _sync_balance_snapshots(db, user)
-    return user
-
-
-def _spendable_balance(db: Session, user: User) -> Decimal:
-    """users.bank_balance minus money already promised in payments still waiting for admin confirmation."""
-    pending_contrib = (
-        db.query(func.coalesce(func.sum(Contribution.amount), 0))
-        .filter(Contribution.member_id == user.id, Contribution.status == "Pending")
-        .scalar()
-    )
-    pending_pay = (
-        db.query(func.coalesce(func.sum(FundPayment.amount), 0))
-        .filter(FundPayment.member_id == user.id, FundPayment.status == "Pending")
-        .scalar()
-    )
-    return _d(user.bank_balance) - _d(pending_contrib) - _d(pending_pay)
-
-
-def _require_balance(db: Session, user: User, amount: Decimal, what: str) -> None:
-    """Block any payment larger than the member's bank balance. Locks the user row so two
-    simultaneous requests cannot both spend the same balance."""
-    db.query(User).filter(User.id == user.id).with_for_update().populate_existing().first()
-    spendable = _spendable_balance(db, user)
-    if spendable < _d(amount):
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                f"Insufficient bank balance. You can pay up to {max(spendable, ZERO):,.2f} right now, "
-                f"but this {what} is {_d(amount):,.2f}."
-            ),
-        )
 
 
 def _load_user(db: Session, current_user_id) -> User:
@@ -3232,1882 +2890,14 @@ def _load_user(db: Session, current_user_id) -> User:
     return user
 
 
-def _month_start() -> datetime:
-    return datetime.utcnow().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-
-
-def _account_for(db: Session, sangha_id: int, lock: bool = False):
-    q = db.query(SanghaSavingsAccount).filter(SanghaSavingsAccount.sangha_id == sangha_id)
-    if lock:
-        q = q.with_for_update()
-    return q.first()
+def _account_for(db: Session, sangha_id: int):
+    return db.query(SanghaSavingsAccount).filter(
+        SanghaSavingsAccount.sangha_id == sangha_id
+    ).first()
 
 
 def _balance(account) -> Decimal:
     return _d(decrypt_value(account.balance_enc))
-
-
-def _store_balance(account, value: Decimal) -> None:
-    account.balance_enc = encrypt_value(f"{value:.2f}")
-
-
-def _scoped_sangha(db: Session, user: User, sangha_id: int | None):
-    """The Sangha this caller is allowed to see. The backend, not the client, decides."""
-    if user.role == "member":
-        if not user.sangha_id:
-            return None
-        return db.query(Sanghas).filter(Sanghas.id == user.sangha_id).first()
-
-    if user.role in ("admin", "superadmin"):
-        q = db.query(Sanghas)
-        if user.role == "admin":
-            q = q.filter(Sanghas.admin_id == user.id)
-        if sangha_id is not None:
-            sangha = q.filter(Sanghas.id == sangha_id).first()
-            if not sangha:
-                raise HTTPException(status_code=403, detail="You do not manage this Sangha.")
-            return sangha
-        return q.order_by(Sanghas.id).first()
-
-    raise HTTPException(status_code=403, detail="Not allowed.")
-
-
-def _repaid_map(db: Session, request_ids: list[int]) -> dict:
-    if not request_ids:
-        return {}
-    rows = (
-        db.query(FundRepayment.request_id, func.coalesce(func.sum(FundRepayment.principal), 0))
-        .filter(FundRepayment.request_id.in_(request_ids))
-        .group_by(FundRepayment.request_id)
-        .all()
-    )
-    return {rid: _d(total) for rid, total in rows}
-
-
-def _outstanding_of(req: FundRequest, repaid_map: dict) -> Decimal:
-    if req.status not in ACTIVE_STATUSES:
-        return ZERO
-    return max(_d(req.amount_approved) - repaid_map.get(req.id, ZERO), ZERO)
-
-
-def _member_outstanding(db: Session, member_id: int) -> Decimal:
-    reqs = (
-        db.query(FundRequest)
-        .filter(FundRequest.member_id == member_id, FundRequest.status.in_(ACTIVE_STATUSES))
-        .all()
-    )
-    rm = _repaid_map(db, [r.id for r in reqs])
-    return sum((_outstanding_of(r, rm) for r in reqs), ZERO)
-
-
-def _verification_label(db: Session, user: User) -> str:
-    if user.isActive is False:
-        return "Restricted"
-    if user.isVerified:
-        return "Verified"
-    return "Pending Verification" if _has_pending_verification_request(db, user) else "Not Verified"
-
-
-def _trust(db: Session, member_id: int) -> dict:
-    reqs = (
-        db.query(FundRequest)
-        .filter(FundRequest.member_id == member_id)
-        .order_by(FundRequest.requested_at.desc(), FundRequest.id.desc())
-        .all()
-    )
-    reps = db.query(FundRepayment).filter(FundRepayment.member_id == member_id).all()
-    on_time = sum(1 for r in reps if r.is_on_time)
-    return {
-        "monthlySalary": float(reqs[0].monthly_salary) if reqs else None,
-        "previousRequests": len(reqs),
-        "completedRequests": sum(1 for r in reqs if r.status == FundRequestStatus.completed),
-        # Share of repayments the admin marked on-time. Sangha history only, NOT a credit score.
-        "repaymentConsistency": round(on_time * 100 / len(reps), 1) if reps else None,
-        "currentOutstanding": float(_member_outstanding(db, member_id)),
-        "lastRepayment": max(r.paid_at for r in reps).isoformat() if reps else None,
-    }
-
-
-def _blockers(db: Session, user: User, sangha, account, balance) -> list[dict]:
-    out = []
-
-    def add(code, message):
-        out.append({"code": code, "message": message})
-
-    if user.isActive is False:
-        add("restricted", "Your account currently has restricted access.")
-    if not user.isVerified:
-        add("not_verified", "Your account must be verified before requesting emergency money.")
-    if not sangha:
-        add("no_sangha", "You are not currently assigned to a Sangha.")
-    elif not account or account.status != "Active":
-        add("no_account", "No active Sangha Savings Account is available.")
-    elif balance is None or balance <= 0:
-        add("no_funds", "Insufficient Sangha Savings balance for this request.")
-    if not (user.fullname and user.phone and user.address):
-        add("profile_incomplete", "Please add your phone number and address in your profile first.")
-    if (
-        db.query(FundRequest.id)
-        .filter(FundRequest.member_id == user.id, FundRequest.status.in_(OPEN_STATUSES))
-        .first()
-    ):
-        add("open_request", "You already have a request in progress.")
-    return out
-
-
-def _fund_block(db: Session, sangha_id: int, balance: Decimal) -> dict:
-    month_start = _month_start()
-    total_sum = lambda col: func.coalesce(func.sum(col), 0)  # noqa: E731
-
-    disbursed = (
-        db.query(total_sum(FundRequest.amount_approved))
-        .filter(FundRequest.sangha_id == sangha_id, FundRequest.status.in_(ACTIVE_STATUSES))
-        .scalar()
-    )
-    repaid = (
-        db.query(total_sum(FundRepayment.principal))
-        .join(FundRequest, FundRequest.id == FundRepayment.request_id)
-        .filter(FundRequest.sangha_id == sangha_id, FundRequest.status.in_(ACTIVE_STATUSES))
-        .scalar()
-    )
-    with_members = max(_d(disbursed) - _d(repaid), ZERO)
-    total = balance + with_members
-
-    monthly_given = (
-        db.query(total_sum(FundRequest.amount_approved))
-        .filter(FundRequest.sangha_id == sangha_id, FundRequest.disbursed_at >= month_start)
-        .scalar()
-    )
-    monthly_returned = (
-        db.query(total_sum(FundRepayment.principal + FundRepayment.interest))
-        .filter(FundRepayment.sangha_id == sangha_id, FundRepayment.paid_at >= month_start)
-        .scalar()
-    )
-    interest_returned = (
-        db.query(total_sum(FundRepayment.interest))
-        .filter(FundRepayment.sangha_id == sangha_id)
-        .scalar()
-    )
-    pending = (
-        db.query(func.count(FundRequest.id))
-        .filter(
-            FundRequest.sangha_id == sangha_id,
-            FundRequest.status.in_((FundRequestStatus.pending, FundRequestStatus.under_review)),
-        )
-        .scalar()
-    )
-    active_accounts = (
-        db.query(func.count(func.distinct(FundRequest.member_id)))
-        .filter(FundRequest.sangha_id == sangha_id, FundRequest.status.in_(ACTIVE_STATUSES))
-        .scalar()
-    )
-
-    return {
-        "balance": float(balance),
-        "withMembers": float(with_members),
-        "total": float(total),
-        "utilization": round(float(with_members * 100 / total), 1) if total > 0 else 0,
-        "pendingRequests": pending or 0,
-        "monthlyGiven": float(_d(monthly_given)),
-        "monthlyReturned": float(_d(monthly_returned)),
-        "interestReturned": float(_d(interest_returned)),
-        "activeAccounts": active_accounts or 0,
-    }
-
-
-def _notify_user(
-    db: Session,
-    sender_id: int,
-    user_id: int,
-    title: str,
-    message: str,
-    sangha_id=None,
-    preference_category: str = "important_announcements",
-):
-    n = Notification(
-        title=title,
-        type=NotificationType.announcement,
-        recipient=RecipientRule.all_members,   # label only; delivery is the recipient row below
-        sangha_ids=json.dumps([sangha_id]) if sangha_id else None,
-        message=message,
-        navigation_path=None,
-        status=NotificationStatus.sent,
-        created_by=sender_id,
-        sent_at=datetime.now(timezone.utc),
-        preference_category=preference_category,
-    )
-    db.add(n)
-    db.flush()
-    db.add(NotificationRecipient(notification_id=n.id, user_id=user_id))
-
-
-def _staff_request(db: Session, current_user_id, request_id: int, lock: bool = False):
-    user = _load_user(db, current_user_id)
-    if user.role not in ("admin", "superadmin"):
-        raise HTTPException(status_code=403, detail="Only admin and superadmin can do this.")
-
-    q = db.query(FundRequest).filter(FundRequest.id == request_id)
-    if lock:
-        q = q.with_for_update()
-    req = q.first()
-    if not req:
-        raise HTTPException(status_code=404, detail="Request not found.")
-
-    sangha = db.query(Sanghas).filter(Sanghas.id == req.sangha_id).first()
-    if user.role == "admin" and (not sangha or sangha.admin_id != user.id):
-        raise HTTPException(status_code=403, detail="You do not manage this Sangha.")
-    if req.member_id == user.id:
-        raise HTTPException(status_code=403, detail="You cannot act on your own request.")
-    return user, req, sangha
-
-
-# ---------------------------------------------------------------------
-# GET /sangha-savings/overview
-# ---------------------------------------------------------------------
-@app.get("/sangha-savings/overview")
-def get_savings_overview(
-    sangha_id: int | None = None,
-    db: Session = Depends(get_db),
-    current_user_id=Depends(get_current_user),
-):
-    user = _load_user(db, current_user_id)
-    role = getattr(user.role, "value", user.role)
-    sangha = _scoped_sangha(db, user, sangha_id)
-    account = _account_for(db, sangha.id) if sangha else None
-    balance = _balance(account) if account else None
-
-    result = {
-        "role": role,
-        "sangha": {"id": sangha.id, "name": sangha.name, "code": sangha.code} if sangha else None,
-        "account": None,
-        "fund": None,
-    }
-
-    if account:
-        result["account"] = {
-            "bank": decrypt_value(account.bank_name_enc),
-            "accountHolder": decrypt_value(account.account_holder_enc),
-            "accountNumberMasked": mask_last4(decrypt_value(account.account_number_enc)),
-            "ifsc": decrypt_value(account.ifsc_code_enc),
-            "branch": decrypt_value(account.branch_name_enc),
-            "accountType": decrypt_value(account.account_type_enc),
-            "status": account.status,
-        }
-        if role == "member":
-            result["fund"] = {"balance": float(balance)}      # members never see fund internals
-        else:
-            result["fund"] = _fund_block(db, sangha.id, balance)
-
-    if role == "member":
-        reqs = db.query(FundRequest).filter(FundRequest.member_id == user.id).all()
-        rm = _repaid_map(db, [r.id for r in reqs])
-        active = [r for r in reqs if r.status in ACTIVE_STATUSES]
-        received_statuses = ACTIVE_STATUSES + (FundRequestStatus.completed,)
-        reps = db.query(FundRepayment).filter(FundRepayment.member_id == user.id).all()
-        month_start = _month_start()
-
-        debts = _member_debts(db, user.id)
-        pending_payments = (
-            db.query(FundPayment)
-            .filter(FundPayment.member_id == user.id, FundPayment.status == "Pending")
-            .all()
-        )
-
-        result["member"] = {
-            "verificationStatus": _verification_label(db, user),
-            "bankBalance": float(_d(user.bank_balance)),   # users.bank_balance
-            # ASSUMPTION: money credited to the member from requests still being repaid.
-            "availableBalance": float(_member_available_balance(reqs)),
-            "outstanding": float(sum((_outstanding_of(r, rm) for r in active), ZERO)),
-            "totalReceived": float(sum((_d(r.amount_approved) for r in reqs if r.status in received_statuses), ZERO)),
-            "totalRepaid": float(sum((_d(p.principal) + _d(p.interest) for p in reps), ZERO)),
-            "totalInterestPaid": float(sum((_d(p.interest) for p in reps), ZERO)),
-            "receivedThisMonth": float(sum(
-                (_d(r.amount_approved) for r in reqs if r.disbursed_at and r.disbursed_at >= month_start), ZERO
-            )),
-            "profile": {"fullname": user.fullname, "phone": user.phone, "address": user.address},
-            "trust": _trust(db, user.id),
-            # ---- interest + payments ----
-            "interestRate": float(INTEREST_RATE_PERCENT),
-            "interestDue": float(sum((d["interest"] for d in debts), ZERO)),
-            "debts": [
-                {
-                    "id": d["req"].id,
-                    "approvedAmount": float(d["req"].amount_approved or 0),
-                    "outstanding": float(d["outstanding"]),
-                    "interest": float(d["interest"]),
-                    "monthlyInterest": float(
-                        (d["outstanding"] * INTEREST_RATE_PERCENT / 100).quantize(Decimal("0.01"))
-                    ),
-                    "disbursedAt": d["req"].disbursed_at.isoformat() if d["req"].disbursed_at else None,
-                }
-                for d in debts
-            ],
-            "pendingPayments": [
-                {"id": p.id, "kind": p.kind, "amount": float(p.amount),
-                 "reference": p.reference, "createdAt": p.created_at.isoformat()}
-                for p in pending_payments
-            ],
-        }
-        blockers = _blockers(db, user, sangha, account, balance)
-        result["eligibility"] = {"canRequest": not blockers, "reasons": blockers}
-
-    return result
-
-# ---------------------------------------------------------------------
-# GET /sangha-savings/history
-# Member: own records.  Admin/superadmin: the selected Sangha's records.
-# ---------------------------------------------------------------------
-TXN_LABELS = {
-    "disbursement": "Emergency Fund Received",
-    "repayment": "Repayment (returned to Sangha)",
-    "interest": "Interest Paid",
-}
-
-
-@app.get("/sangha-savings/history")
-def get_savings_history(
-    sangha_id: int | None = None,
-    db: Session = Depends(get_db),
-    current_user_id=Depends(get_current_user),
-):
-    user = _load_user(db, current_user_id)
-    is_member = user.role == "member"
-    sangha = None if is_member else _scoped_sangha(db, user, sangha_id)
-    if not is_member and not sangha:
-        return {"requests": [], "repayments": [], "transactions": [], "payments": []}
-
-    def scope(model):
-        return model.member_id == user.id if is_member else model.sangha_id == sangha.id
-
-    reqs = (
-        db.query(FundRequest).filter(scope(FundRequest))
-        .order_by(FundRequest.requested_at.desc(), FundRequest.id.desc()).limit(100).all()
-    )
-    reps = (
-        db.query(FundRepayment).filter(scope(FundRepayment))
-        .order_by(FundRepayment.paid_at.asc(), FundRepayment.id.asc()).all()
-    )
-    txns = (
-        db.query(FundTransaction).filter(scope(FundTransaction))
-        .order_by(FundTransaction.created_at.desc(), FundTransaction.id.desc()).limit(100).all()
-    )
-    pays = (
-        db.query(FundPayment)
-        .filter(scope(FundPayment), FundPayment.status.in_(("Pending", "Rejected")))
-        .order_by(FundPayment.created_at.desc()).limit(50).all()
-    )
-
-    req_by_id = {}
-    if reps:
-        req_by_id = {
-            r.id: r for r in db.query(FundRequest).filter(FundRequest.id.in_({p.request_id for p in reps})).all()
-        }
-
-    user_ids = (
-        {r.member_id for r in reqs}
-        | {r.reviewed_by for r in reqs if r.reviewed_by}
-        | {p.member_id for p in reps}
-        | {t.member_id for t in txns}
-        | {p.member_id for p in pays}
-    )
-    names = {}
-    if user_ids:
-        names = dict(db.query(User.id, User.fullname).filter(User.id.in_(user_ids)).all())
-
-    rm = _repaid_map(db, [r.id for r in reqs])
-
-    requests_out = [
-        {
-            "id": r.id,
-            "memberName": names.get(r.member_id),
-            "amount": float(r.amount_requested),
-            "approvedAmount": float(r.amount_approved) if r.amount_approved is not None else None,
-            "outstanding": float(_outstanding_of(r, rm)),
-            "reason": r.reason,
-            "status": r.status.value,
-            "requestedAt": r.requested_at.isoformat() if r.requested_at else None,
-            "reviewer": names.get(r.reviewed_by) if r.reviewed_by else None,
-            "rejectionReason": r.rejection_reason,
-        }
-        for r in reqs
-    ]
-
-    cumulative, repayments_out = {}, []
-    for p in reps:
-        cumulative[p.request_id] = cumulative.get(p.request_id, ZERO) + _d(p.principal)
-        base = _d(req_by_id[p.request_id].amount_approved)
-        repayments_out.append({
-            "id": p.id,
-            "requestId": p.request_id,
-            "memberName": names.get(p.member_id),
-            "paidAt": p.paid_at.isoformat(),
-            "amount": float(_d(p.principal) + _d(p.interest)),
-            "principal": float(p.principal),
-            "interest": float(p.interest),
-            "remaining": float(max(base - cumulative[p.request_id], ZERO)),
-            "status": "Completed",
-        })
-    repayments_out.reverse()
-
-    transactions_out = [
-        {
-            "id": t.id,
-            "memberName": names.get(t.member_id),
-            "date": t.created_at.isoformat(),
-            "type": TXN_LABELS.get(t.kind, t.kind),
-            "amount": float(t.amount),
-            "direction": "Received" if t.kind == "disbursement" else "Paid",
-            "status": "Completed",
-        }
-        for t in txns
-    ]
-
-    return {
-        "requests": requests_out,
-        "repayments": repayments_out[:100],
-        "transactions": transactions_out,
-        "payments": [
-            {
-                "id": p.id,
-                "requestId": p.request_id,
-                "memberName": names.get(p.member_id),
-                "kind": p.kind,
-                "amount": float(p.amount),
-                "reference": p.reference,
-                "status": p.status,
-                "createdAt": p.created_at.isoformat(),
-                "rejectionReason": p.rejection_reason,
-            }
-            for p in pays
-        ],
-    }
-
-
-# ---------------------------------------------------------------------
-# POST /sangha-savings/requests   (member only)
-# ---------------------------------------------------------------------
-def _evaluate_for_member(db: Session, user: User, requested_amount: Decimal | None = None, lock: bool = False):
-    """Everything the backend knows about this member's emergency-money eligibility."""
-    sangha = db.query(Sanghas).filter(Sanghas.id == user.sangha_id).first() if user.sangha_id else None
-    # Locking the account row serialises simultaneous submissions for this Sangha
-    account = _account_for(db, sangha.id, lock=lock) if sangha else None
-    if lock:
-        _lock_user(db, user.id)          # account first, then member - same order as the confirm flows
-    balance = _balance(account) if account else None
-
-    blockers = _blockers(db, user, sangha, account, balance)
-    debts = _member_debts(db, user.id)
-    evaluation = evaluate_emergency_eligibility(
-        db,
-        user,
-        fund_balance=balance,
-        base_blockers=blockers,
-        interest_rate_percent=INTEREST_RATE_PERCENT,
-        interest_due_now=sum((x["interest"] for x in debts), ZERO),
-        debt_principal=sum((x["outstanding"] for x in debts), ZERO),
-        requested_amount=requested_amount,
-    )
-    return evaluation, sangha
-
-
-def _stored_eligibility(req: FundRequest):
-    """The eligibility breakdown saved when the request was submitted (None for older requests)."""
-    if not req.eligibility_snapshot:
-        return None
-    try:
-        return json.loads(req.eligibility_snapshot)
-    except (TypeError, ValueError):
-        return None
-
-
-@app.get("/sangha-savings/eligibility")
-def get_my_emergency_eligibility(
-    db: Session = Depends(get_db),
-    current_user_id=Depends(get_current_user),
-):
-    """What the 'Request Emergency Money' modal shows. The member comes from the JWT only."""
-    user = _load_user(db, current_user_id)
-    if user.role != "member":
-        raise HTTPException(status_code=403, detail="Only members can request emergency money.")
-    evaluation, _ = _evaluate_for_member(db, user)
-    return evaluation
-
-
-@app.post("/sangha-savings/requests")
-def create_fund_request(
-    payload: FundRequestCreate,
-    db: Session = Depends(get_db),
-    current_user_id=Depends(get_current_user),
-):
-    user = _load_user(db, current_user_id)
-    if user.role != "member":
-        raise HTTPException(status_code=403, detail="Only members can request emergency money.")
-
-    # Independent server-side check from the latest database records. Nothing the browser says about
-    # scores, balances, salary or limits is used; only the amount and the reason are read from it.
-    evaluation, sangha = _evaluate_for_member(db, user, requested_amount=payload.amount, lock=True)
-    if not evaluation["canRequest"]:
-        blocking = next(r for r in evaluation["reasons"] if r["level"] == "block")
-        status = 422 if blocking["code"].startswith("amount_") else 409
-        raise HTTPException(status_code=status, detail=blocking["message"])     # no request row is created
-
-    snapshot = {
-        key: evaluation[key]
-        for key in ("decision", "summary", "maxEligibleAmount", "reasons", "score", "balance",
-                    "obligations", "fund", "salary", "evaluatedAt")
-    }
-    snapshot["requestedAmount"] = float(payload.amount)
-
-    req = FundRequest(
-        member_id=user.id,
-        sangha_id=sangha.id,
-        amount_requested=payload.amount,
-        monthly_salary=Decimal(str(evaluation["salary"]["monthly"])),      # from the database, not the browser
-        reason=payload.reason.strip(),
-        status=FundRequestStatus.pending,
-        eligibility_snapshot=json.dumps(snapshot),
-    )
-    db.add(req)
-    db.flush()
-
-    if sangha.admin_id:
-        sc = evaluation["score"]
-        note = f" RS-Sangha score {sc['value']}/{sc['max']}" + (f" ({sc['category']})." if sc["category"] else " (provisional).")
-        if evaluation["decision"] == "manual_review":
-            note += " Manual review is needed."
-        _notify_user(
-            db, user.id, sangha.admin_id,
-            "New emergency money request",
-            f"{user.fullname} has requested {payload.amount:,.2f} from {sangha.name}." + note
-            + " Please review it in Sangha Savings.",
-            sangha.id,
-            preference_category="emergency_request_updates",
-        )
-
-    try:
-        db.commit()
-    except IntegrityError:
-        db.rollback()
-        raise HTTPException(status_code=409, detail="You already have a request in progress.")
-
-    db.refresh(req)
-    return {
-        "message": "Request submitted successfully.",
-        "request": {
-            "id": req.id,
-            "amount": float(req.amount_requested),
-            "status": req.status.value,
-            "requestedAt": req.requested_at.isoformat(),
-            "eligibilityDecision": evaluation["decision"],
-            "score": evaluation["score"]["value"],
-            "maxEligibleAmount": evaluation["maxEligibleAmount"],
-        },
-    }
-
-
-
-
-# ---------------------------------------------------------------------
-# GET /sangha-savings/requests/{id}   (admin / superadmin review detail)
-# ---------------------------------------------------------------------
-
-def _month_shift(first_of_month: date, k: int) -> date:
-    total = first_of_month.year * 12 + (first_of_month.month - 1) + k
-    return date(total // 12, total % 12 + 1, 1)
-
-
-def _member_contribution_summary(db: Session, member_id: int) -> dict:
-    """What this member has contributed to the Sangha (weekly): all-time totals plus the last 6 months."""
-    today = _today_ist()
-    cur = today.replace(day=1)
-    this_week = _week_start(today)
-
-    first_date = (
-        db.query(func.min(Contribution.for_date))
-        .filter(Contribution.member_id == member_id, Contribution.status == "Confirmed")
-        .scalar()
-    )
-    first_week = _week_start(first_date) if first_date else None
-    # Months before the first contribution are not counted as missed
-    start = cur if not first_date else max(_month_shift(cur, -5), first_date.replace(day=1))
-
-    confirmed = (
-        db.query(Contribution.for_date, Contribution.amount)
-        .filter(Contribution.member_id == member_id, Contribution.status == "Confirmed")
-        .all()
-    )
-    total_paid = sum((_d(a) for _, a in confirmed), ZERO)
-    weeks_paid_all = len({_week_start(d) for d, _ in confirmed})
-    waiting_amount = (
-        db.query(func.coalesce(func.sum(Contribution.amount), 0))
-        .filter(Contribution.member_id == member_id, Contribution.status == "Pending")
-        .scalar()
-    )
-
-    rows = (
-        db.query(Contribution)
-        .filter(
-            Contribution.member_id == member_id,
-            Contribution.status.in_(("Pending", "Confirmed")),
-            Contribution.for_date >= _week_start(start),
-        )
-        .all()
-    )
-    by_week: dict[date, str] = {}
-    amount_by_month: dict[tuple, Decimal] = {}
-    for r in rows:
-        wk = _week_start(r.for_date)
-        if r.status == "Confirmed" or wk not in by_week:
-            by_week[wk] = r.status
-        if r.status == "Confirmed":
-            key = (r.for_date.year, r.for_date.month)
-            amount_by_month[key] = amount_by_month.get(key, ZERO) + _d(r.amount)
-
-    months = []
-    m = start
-    while m <= cur:
-        last = date(m.year, m.month, calendar.monthrange(m.year, m.month)[1])
-        lo = max(m, first_week) if first_week else m
-        hi = min(last, this_week)
-        paid = waiting = missed = 0
-        wk = _week_start(lo)
-        if wk < lo:
-            wk += timedelta(days=7)        # a week belongs to the month its Monday falls in
-        while wk <= hi:
-            st = by_week.get(wk)
-            if st == "Confirmed":
-                paid += 1
-            elif st == "Pending":
-                waiting += 1
-            elif wk < this_week:           # the current week is still in progress, not a miss
-                missed += 1
-            wk += timedelta(days=7)
-        months.append({
-            "month": m.strftime("%B %Y"),
-            "expectedWeeks": paid + waiting + missed,
-            "paidWeeks": paid,
-            "waitingWeeks": waiting,
-            "missedWeeks": missed,
-            "paidAmount": float(amount_by_month.get((m.year, m.month), ZERO)),
-        })
-        m = _month_shift(m, 1)
-    months.reverse()   # newest first
-
-    return {
-        "weeklyAmount": float(CONTRIBUTION_PER_WEEK),
-        "totalPaid": float(total_paid),
-        "weeksPaid": weeks_paid_all,
-        "since": first_date.isoformat() if first_date else None,
-        "waitingAmount": float(_d(waiting_amount)),
-        "months": months,
-    }
-
-
-@app.get("/sangha-savings/requests/{request_id}")
-def get_fund_request_detail(
-    request_id: int,
-    db: Session = Depends(get_db),
-    current_user_id=Depends(get_current_user),
-):
-    _, req, sangha = _staff_request(db, current_user_id, request_id)
-    member = db.query(User).filter(User.id == req.member_id).first()
-    account = _account_for(db, req.sangha_id)
-    trust = _trust(db, req.member_id)
-
-    all_reps = (
-        db.query(FundRepayment)
-        .filter(FundRepayment.member_id == req.member_id)
-        .order_by(FundRepayment.paid_at.desc())
-        .all()
-    )
-    debts = _member_debts(db, req.member_id)
-    rm = _repaid_map(db, [req.id])
-
-    borrowed = (
-        db.query(func.coalesce(func.sum(FundRequest.amount_approved), 0))
-        .filter(
-            FundRequest.member_id == req.member_id,
-            FundRequest.status.in_(ACTIVE_STATUSES + (FundRequestStatus.completed,)),
-        )
-        .scalar()
-    )
-
-    return {
-        "id": req.id,
-        "status": req.status.value,
-        "memberName": member.fullname,
-        "phone": member.phone,
-        "sangha": {"id": sangha.id, "name": sangha.name, "code": sangha.code},
-        "amount": float(req.amount_requested),
-        "approvedAmount": float(req.amount_approved) if req.amount_approved is not None else None,
-        "monthlySalary": float(req.monthly_salary),
-        "reason": req.reason,
-        "requestedAt": req.requested_at.isoformat(),
-        "rejectionReason": req.rejection_reason,
-        "availableFund": float(_balance(account)) if account else None,
-        "verification": _verification_label(db, member),
-        "previousRequests": max(trust["previousRequests"] - 1, 0),
-        "completedRequests": trust["completedRequests"],
-        "currentOutstanding": trust["currentOutstanding"],
-        "repaymentConsistency": trust["repaymentConsistency"],
-        "requestOutstanding": float(_outstanding_of(req, rm)),
-        # ---- debt ----
-        "totalBorrowed": float(_d(borrowed)),
-        "totalRepaidPrincipal": float(sum((_d(p.principal) for p in all_reps), ZERO)),
-        "interestDueNow": float(sum((x["interest"] for x in debts), ZERO)),
-        "interestRate": float(INTEREST_RATE_PERCENT),
-        "activeDebts": [
-            {
-                "id": x["req"].id,
-                "approvedAmount": float(x["req"].amount_approved or 0),
-                "outstanding": float(x["outstanding"]),
-                "interest": float(x["interest"]),
-                "disbursedAt": x["req"].disbursed_at.isoformat() if x["req"].disbursed_at else None,
-            }
-            for x in debts
-        ],
-        # ---- interest / repayment history ----
-        "totalInterestPaid": float(sum((_d(p.interest) for p in all_reps), ZERO)),
-        "totalRepayments": len(all_reps),
-        "onTimeRepayments": sum(1 for p in all_reps if p.is_on_time),
-        "repayments": [
-            {"paidAt": p.paid_at.isoformat(), "principal": float(p.principal),
-             "interest": float(p.interest), "isOnTime": p.is_on_time}
-            for p in all_reps[:10]
-        ],
-        # ---- Sangha contributions ----
-        "contributions": _member_contribution_summary(db, req.member_id),
-        # ---- RS-Sangha score + eligibility exactly as the server saw it at submission ----
-        "eligibility": _stored_eligibility(req),
-    }
-
-# ---------------------------------------------------------------------
-# PATCH /sangha-savings/requests/{id}/review
-# ---------------------------------------------------------------------
-@app.patch("/sangha-savings/requests/{request_id}/review")
-def review_fund_request(
-    request_id: int,
-    payload: FundRequestReview,
-    db: Session = Depends(get_db),
-    current_user_id=Depends(get_current_user),
-):
-    user, req, sangha = _staff_request(db, current_user_id, request_id, lock=True)
-    decidable = (FundRequestStatus.pending, FundRequestStatus.under_review)
-
-    if payload.action == "start_review":
-        if req.status != FundRequestStatus.pending:
-            raise HTTPException(status_code=400, detail="Only a pending request can be moved to review.")
-        req.status = FundRequestStatus.under_review
-
-    elif payload.action == "approve":
-        if req.status not in decidable:
-            raise HTTPException(status_code=400, detail="This request has already been decided.")
-
-        member = db.query(User).filter(User.id == req.member_id).first()
-        if not member or not member.isVerified:
-            raise HTTPException(status_code=400, detail="The member's account must be verified first.")
-
-        amount = payload.approved_amount or _d(req.amount_requested)
-        if amount > _d(req.amount_requested):
-            raise HTTPException(status_code=422, detail="Approved amount cannot exceed the requested amount.")
-
-        # Lock the Sangha account so two approvals can't spend the same money
-        account = _account_for(db, req.sangha_id, lock=True)
-        if not account or account.status != "Active":
-            raise HTTPException(status_code=400, detail="No active Sangha Savings Account is available.")
-
-        balance = _balance(account)
-        if balance < amount:
-            raise HTTPException(status_code=400, detail="Insufficient Sangha Savings balance for this amount.")
-
-        # Approve AND credit in one transaction
-        _store_balance(account, balance - amount)
-        _apply_balance_change(db, req.member_id, amount)     # credit the member
-        req.amount_approved = amount
-        req.status = FundRequestStatus.disbursed
-        req.disbursed_at = datetime.utcnow()
-
-        db.add(FundTransaction(
-            sangha_id=req.sangha_id, member_id=req.member_id, request_id=req.id,
-            kind="disbursement", amount=amount, created_by=user.id,
-        ))
-
-        _notify_user(
-            db, user.id, req.member_id, "Fund Request Approved",
-            f"Your request for ₹{req.amount_requested:,.2f} has been approved and "
-            f"₹{amount:,.2f} has been credited to you from Sangha Savings.\n\n"
-            f"Approved Amount: ₹{amount:,.2f}\n"
-            f"Status: Approved & Credited",
-            req.sangha_id,
-            preference_category="emergency_request_updates",
-        )
-
-    else:  # reject
-        if req.status not in decidable:
-            raise HTTPException(status_code=400, detail="This request has already been decided.")
-        reason = (payload.reason or "").strip()
-        if not reason:
-            raise HTTPException(status_code=422, detail="Please give a reason for rejecting this request.")
-        req.status = FundRequestStatus.rejected
-        req.rejection_reason = reason
-                # reject branch
-        _notify_user(
-            db, user.id, req.member_id, "Fund Request Rejected",
-            f"Your request for ₹{req.amount_requested:,.2f} was rejected.\n\n"
-            f"Reason: {reason}\n"
-            f"Status: Rejected",
-            req.sangha_id,
-            preference_category="emergency_request_updates",
-        )
-
-    req.reviewed_by = user.id
-    req.reviewed_at = datetime.utcnow()
-    db.commit()
-    return {"detail": "Request updated.", "status": req.status.value}
-
-
-# ---------------------------------------------------------------------
-# POST /sangha-savings/requests/{id}/disburse
-# Records that approved money was handed to the member and takes it out of the fund.
-# ---------------------------------------------------------------------
-@app.post("/sangha-savings/requests/{request_id}/disburse")
-def disburse_fund_request(
-    request_id: int,
-    db: Session = Depends(get_db),
-    current_user_id=Depends(get_current_user),
-):
-    user, req, _ = _staff_request(db, current_user_id, request_id, lock=True)
-    if req.status != FundRequestStatus.approved:
-        raise HTTPException(status_code=400, detail="Only an approved request can be disbursed.")
-
-    account = _account_for(db, req.sangha_id, lock=True)
-    if not account or account.status != "Active":
-        raise HTTPException(status_code=400, detail="No active Sangha Savings Account is available.")
-
-    amount = _d(req.amount_approved)
-    balance = _balance(account)
-    if balance < amount:
-        raise HTTPException(status_code=400, detail="Insufficient Sangha Savings balance.")
-
-    _store_balance(account, balance - amount)
-    _apply_balance_change(db, req.member_id, amount)         # credit the member
-    req.status = FundRequestStatus.disbursed
-    req.disbursed_at = datetime.utcnow()
-    db.add(FundTransaction(
-        sangha_id=req.sangha_id, member_id=req.member_id, request_id=req.id,
-        kind="disbursement", amount=amount, created_by=user.id,
-    ))
-    _notify_user(
-        db, user.id, req.member_id, "Emergency money disbursed",
-        f"₹{amount:,.2f} has been credited to you from Sangha Savings.", req.sangha_id,
-        preference_category="emergency_request_updates",
-    )
-    db.commit()
-    return {"detail": "Disbursed.", "status": req.status.value}
-
-
-# ---------------------------------------------------------------------
-# POST /sangha-savings/requests/{id}/repayments
-# Principal + interest go back into the Sangha fund. Interest is typed in, never calculated.
-# ---------------------------------------------------------------------
-@app.post("/sangha-savings/requests/{request_id}/repayments")
-def record_fund_repayment(
-    request_id: int,
-    payload: FundRepaymentCreate,
-    db: Session = Depends(get_db),
-    current_user_id=Depends(get_current_user),
-):
-    user, req, _ = _staff_request(db, current_user_id, request_id, lock=True)
-    if req.status not in ACTIVE_STATUSES:
-        raise HTTPException(status_code=400, detail="Repayments can only be recorded for disbursed requests.")
-
-    principal, interest = _d(payload.principal), _d(payload.interest)
-    if principal + interest <= 0:
-        raise HTTPException(status_code=422, detail="Enter a repayment amount greater than ₹0.")
-
-    outstanding = _outstanding_of(req, _repaid_map(db, [req.id]))
-    if principal > outstanding:
-        raise HTTPException(status_code=422, detail=f"Principal exceeds the outstanding amount (₹{outstanding:,.2f}).")
-
-    account = _account_for(db, req.sangha_id, lock=True)
-    if not account:
-        raise HTTPException(status_code=400, detail="No Sangha Savings Account found.")
-
-    _store_balance(account, _balance(account) + principal + interest)
-    _apply_balance_change(db, req.member_id, -(principal + interest))   # debit the member
-
-    db.add(FundRepayment(
-        request_id=req.id, sangha_id=req.sangha_id, member_id=req.member_id,
-        principal=principal, interest=interest, is_on_time=payload.is_on_time, recorded_by=user.id,
-    ))
-    if principal > 0:
-        db.add(FundTransaction(sangha_id=req.sangha_id, member_id=req.member_id, request_id=req.id,
-                               kind="repayment", amount=principal, created_by=user.id))
-    if interest > 0:
-        db.add(FundTransaction(sangha_id=req.sangha_id, member_id=req.member_id, request_id=req.id,
-                               kind="interest", amount=interest, created_by=user.id))
-
-    remaining = outstanding - principal
-    if remaining <= 0:
-        req.status = FundRequestStatus.completed
-        req.completed_at = datetime.utcnow()
-    else:
-        req.status = FundRequestStatus.repaying
-
-    _notify_user(
-        db, user.id, req.member_id, "Repayment recorded",
-        f"A repayment of ₹{principal + interest:,.2f} was recorded. Remaining: ₹{remaining:,.2f}.",
-        req.sangha_id,
-        preference_category="loan_repayment_reminders",
-    )
-    db.commit()
-    return {"detail": "Repayment recorded.", "status": req.status.value, "remaining": float(remaining)}
-
-def _inbox_query(db: Session, user: User):
-    """Requests this admin/superadmin may act on. Never includes the caller's own requests."""
-    if user.role not in ("admin", "superadmin"):
-        raise HTTPException(status_code=403, detail="Only admin and superadmin can view requests.")
-
-    q = (
-        db.query(FundRequest, Sanghas, User)
-        .join(Sanghas, Sanghas.id == FundRequest.sangha_id)
-        .join(User, User.id == FundRequest.member_id)
-        .filter(FundRequest.member_id != user.id)
-    )
-    if user.role == "admin":
-        q = q.filter(Sanghas.admin_id == user.id)   # only Sanghas they manage
-    return q
-
-@app.get("/sangha-savings/inbox/count")
-def get_request_inbox_count(
-    db: Session = Depends(get_db),
-    current_user_id=Depends(get_current_user),
-):
-    """Bell badge: pending fund requests + payments + contributions waiting for the admin."""
-    user = _load_user(db, current_user_id)
-
-    requests_waiting = _inbox_query(db, user).filter(FundRequest.status == FundRequestStatus.pending).count()
-    payments_waiting = _payments_query(db, user).filter(FundPayment.status == "Pending").count()
-    contribution_batches = {
-        c.batch_id
-        for c, _, _ in _contributions_query(db, user).filter(Contribution.status == "Pending").all()
-    }
-    return {"count": requests_waiting + payments_waiting + len(contribution_batches)}
-
-
-@app.get("/sangha-savings/inbox")
-def get_request_inbox(
-    db: Session = Depends(get_db),
-    current_user_id=Depends(get_current_user),
-):
-    user = _load_user(db, current_user_id)
-    rows = (
-        _inbox_query(db, user)
-        .order_by(FundRequest.requested_at.desc(), FundRequest.id.desc())
-        .limit(200)
-        .all()
-    )
-
-    reviewer_ids = {r.reviewed_by for r, _, _ in rows if r.reviewed_by}
-    reviewers = {}
-    if reviewer_ids:
-        reviewers = dict(db.query(User.id, User.fullname).filter(User.id.in_(reviewer_ids)).all())
-
-    iso = lambda v: v.isoformat() if v else None  # noqa: E731
-
-    pending_count = (
-        _inbox_query(db, user).filter(FundRequest.status == FundRequestStatus.pending).count()
-    )
-
-    return {
-        "pendingCount": pending_count,
-        "items": [
-            {
-                "id": r.id,
-                "memberId": r.member_id,
-                "memberName": member.fullname,
-                "memberVerified": bool(member.isVerified),
-                "sanghaId": sangha.id,
-                "sanghaName": sangha.name,
-                "sanghaCode": sangha.code,
-                "amount": float(r.amount_requested),
-                "approvedAmount": float(r.amount_approved) if r.amount_approved is not None else None,
-                "monthlySalary": float(r.monthly_salary),
-                "reason": r.reason,
-                "status": r.status.value,
-                "requestedAt": iso(r.requested_at),
-                "reviewedBy": reviewers.get(r.reviewed_by),
-                "reviewedAt": iso(r.reviewed_at),
-                "rejectionReason": r.rejection_reason,
-                "disbursedAt": iso(r.disbursed_at),
-                "completedAt": iso(r.completed_at),
-            }
-            for r, sangha, member in rows
-        ],
-    }
-
-# =====================================================================
-# INTEREST + MEMBER PAYMENTS
-# =====================================================================
-
-INTEREST_RATE_PERCENT = Decimal("10")   # per month, on the outstanding principal
-
-
-def _interest_due_for(db: Session, req: FundRequest, outstanding: Decimal) -> Decimal:
-    """INTEREST_RATE_PERCENT of the outstanding principal, minus interest already paid this month."""
-    monthly = (outstanding * INTEREST_RATE_PERCENT / 100).quantize(Decimal("0.01"))
-    paid = (
-        db.query(func.coalesce(func.sum(FundRepayment.interest), 0))
-        .filter(FundRepayment.request_id == req.id, FundRepayment.paid_at >= _month_start())
-        .scalar()
-    )
-    return max(monthly - _d(paid), ZERO)
-
-
-def _member_debts(db: Session, member_id: int) -> list[dict]:
-    """Every request the member still owes on, oldest first, with principal and interest due."""
-    reqs = (
-        db.query(FundRequest)
-        .filter(FundRequest.member_id == member_id, FundRequest.status.in_(ACTIVE_STATUSES))
-        .order_by(FundRequest.disbursed_at.asc(), FundRequest.id.asc())
-        .all()
-    )
-    rm = _repaid_map(db, [r.id for r in reqs])
-    debts = []
-    for r in reqs:
-        outstanding = _outstanding_of(r, rm)
-        if outstanding > 0:
-            debts.append({
-                "req": r,
-                "outstanding": outstanding,
-                "interest": _interest_due_for(db, r, outstanding),
-            })
-    return debts
-
-
-def _apply_repayment(db: Session, user: User, req: FundRequest, principal: Decimal,
-                     interest: Decimal, is_on_time: bool) -> dict:
-    """Records a repayment and returns the money to the Sangha fund. Caller commits."""
-    if req.status not in ACTIVE_STATUSES:
-        raise HTTPException(status_code=400, detail="Repayments can only be recorded for disbursed requests.")
-    if principal + interest <= 0:
-        raise HTTPException(status_code=422, detail="Enter a repayment amount greater than ₹0.")
-
-    outstanding = _outstanding_of(req, _repaid_map(db, [req.id]))
-    if principal > outstanding:
-        raise HTTPException(status_code=422, detail=f"Principal exceeds the outstanding amount (₹{outstanding:,.2f}).")
-
-    account = _account_for(db, req.sangha_id, lock=True)
-    if not account:
-        raise HTTPException(status_code=400, detail="No Sangha Savings Account found.")
-
-    _store_balance(account, _balance(account) + principal + interest)
-
-    db.add(FundRepayment(
-        request_id=req.id, sangha_id=req.sangha_id, member_id=req.member_id,
-        principal=principal, interest=interest, is_on_time=is_on_time, recorded_by=user.id,
-    ))
-    if principal > 0:
-        db.add(FundTransaction(sangha_id=req.sangha_id, member_id=req.member_id, request_id=req.id,
-                               kind="repayment", amount=principal, created_by=user.id))
-    if interest > 0:
-        db.add(FundTransaction(sangha_id=req.sangha_id, member_id=req.member_id, request_id=req.id,
-                               kind="interest", amount=interest, created_by=user.id))
-
-    remaining = outstanding - principal
-    if remaining <= 0:
-        req.status = FundRequestStatus.completed
-        req.completed_at = datetime.utcnow()
-    else:
-        req.status = FundRequestStatus.repaying
-
-    _notify_user(
-        db, user.id, req.member_id, "Payment confirmed",
-        f"Your payment of ₹{principal + interest:,.2f} has been received and recorded. "
-        f"Remaining principal: ₹{remaining:,.2f}.",
-        req.sangha_id,
-        preference_category="loan_repayment_reminders",
-    )
-    return {"status": req.status.value, "remaining": float(remaining)}
-
-
-def _payments_query(db: Session, user: User):
-    if user.role not in ("admin", "superadmin"):
-        raise HTTPException(status_code=403, detail="Only admin and superadmin can view payments.")
-    q = (
-        db.query(FundPayment, Sanghas, User)
-        .join(Sanghas, Sanghas.id == FundPayment.sangha_id)
-        .join(User, User.id == FundPayment.member_id)
-        .filter(FundPayment.member_id != user.id)
-    )
-    if user.role == "admin":
-        q = q.filter(Sanghas.admin_id == user.id)
-    return q
-
-
-def _staff_payment(db: Session, current_user_id, payment_id: int):
-    user = _load_user(db, current_user_id)
-    if user.role not in ("admin", "superadmin"):
-        raise HTTPException(status_code=403, detail="Only admin and superadmin can do this.")
-
-    pay = db.query(FundPayment).filter(FundPayment.id == payment_id).with_for_update().first()
-    if not pay:
-        raise HTTPException(status_code=404, detail="Payment not found.")
-
-    sangha = db.query(Sanghas).filter(Sanghas.id == pay.sangha_id).first()
-    if user.role == "admin" and (not sangha or sangha.admin_id != user.id):
-        raise HTTPException(status_code=403, detail="You do not manage this Sangha.")
-    if pay.member_id == user.id:
-        raise HTTPException(status_code=403, detail="You cannot act on your own payment.")
-    if pay.status != "Pending":
-        raise HTTPException(status_code=400, detail="This payment has already been reviewed.")
-    return user, pay
-
-
-# ---------------- member: report a payment ----------------
-@app.post("/sangha-savings/payments")
-def create_fund_payment(
-    payload: FundPaymentCreate,
-    db: Session = Depends(get_db),
-    current_user_id=Depends(get_current_user),
-):
-    user = _load_user(db, current_user_id)
-    if user.role != "member":
-        raise HTTPException(status_code=403, detail="Only members can make payments.")
-
-    target = next((d for d in _member_debts(db, user.id) if d["req"].id == payload.request_id), None)
-    if not target:
-        raise HTTPException(status_code=400, detail="That debt was not found or is already fully repaid.")
-
-    due = target["interest"] if payload.kind == "interest" else target["outstanding"]
-    if due <= 0:
-        raise HTTPException(
-            status_code=400,
-            detail="No interest is due on this debt right now." if payload.kind == "interest"
-            else "Nothing is outstanding on this debt.",
-        )
-    if payload.amount > due:
-        raise HTTPException(status_code=422, detail=f"The most you can pay now is ₹{due:,.2f}.")
-
-    # The payment (interest or principal) must be covered by the member's bank balance
-    _require_balance(db, user, payload.amount, f"{payload.kind} payment")
-
-    req = target["req"]
-    sangha = db.query(Sanghas).filter(Sanghas.id == req.sangha_id).first()
-
-    ref = payload.reference.strip()
-    if db.query(FundPayment.id).filter(
-        FundPayment.reference == ref, FundPayment.status.in_(("Pending", "Confirmed"))
-    ).first():
-        raise HTTPException(status_code=409, detail="This transaction reference was already submitted.")
-
-    pay = FundPayment(
-        request_id=req.id, sangha_id=req.sangha_id, member_id=user.id,
-        kind=payload.kind, amount=payload.amount, reference=payload.reference.strip(), status="Pending",
-    )
-    db.add(pay)
-    db.flush()
-
-    if sangha and sangha.admin_id:
-        _notify_user(
-            db, user.id, sangha.admin_id, "Payment to confirm",
-            f"{user.fullname} reports paying ₹{payload.amount:,.2f} as {payload.kind} "
-            f"(reference {pay.reference}). Please confirm once the money is received.",
-            req.sangha_id,
-            preference_category="payment_reminders",
-        )
-
-    try:
-        db.commit()
-    except IntegrityError:
-        db.rollback()
-        raise HTTPException(status_code=409, detail=f"You already have a {payload.kind} payment waiting for confirmation.")
-
-    return {"message": "Payment submitted. It will be recorded once the admin confirms it.", "paymentId": pay.id}
-
-
-# ---------------- admin: list, confirm, reject ----------------
-@app.get("/sangha-savings/payments/pending")
-def list_pending_fund_payments(
-    db: Session = Depends(get_db),
-    current_user_id=Depends(get_current_user),
-):
-    user = _load_user(db, current_user_id)
-    rows = (
-        _payments_query(db, user)
-        .filter(FundPayment.status == "Pending")
-        .order_by(FundPayment.created_at.asc())
-        .all()
-    )
-    return {
-        "items": [
-            {
-                "id": p.id,
-                "requestId": p.request_id,
-                "memberName": m.fullname,
-                "sanghaName": s.name,
-                "kind": p.kind,
-                "amount": float(p.amount),
-                "reference": p.reference,
-                "createdAt": p.created_at.isoformat(),
-            }
-            for p, s, m in rows
-        ]
-    }
-
-
-@app.post("/sangha-savings/payments/{payment_id}/confirm")
-def confirm_fund_payment(
-    payment_id: int,
-    payload: FundPaymentConfirm,
-    db: Session = Depends(get_db),
-    current_user_id=Depends(get_current_user),
-):
-    user, pay = _staff_payment(db, current_user_id, payment_id)
-    req = db.query(FundRequest).filter(FundRequest.id == pay.request_id).with_for_update().first()
-
-    principal = pay.amount if pay.kind == "principal" else ZERO
-    interest = pay.amount if pay.kind == "interest" else ZERO
-    result = _apply_repayment(db, user, req, _d(principal), _d(interest), payload.is_on_time)
-    _apply_balance_change(db, pay.member_id, -_d(pay.amount))           # debit the member
-
-    pay.status = "Confirmed"
-    pay.reviewed_by = user.id
-    pay.reviewed_at = datetime.utcnow()
-    db.commit()
-    return {"detail": "Payment confirmed.", **result}
-
-
-@app.post("/sangha-savings/payments/{payment_id}/reject")
-def reject_fund_payment(
-    payment_id: int,
-    payload: FundPaymentReject,
-    db: Session = Depends(get_db),
-    current_user_id=Depends(get_current_user),
-):
-    user, pay = _staff_payment(db, current_user_id, payment_id)
-    pay.status = "Rejected"
-    pay.rejection_reason = payload.reason.strip()
-    pay.reviewed_by = user.id
-    pay.reviewed_at = datetime.utcnow()
-
-    _notify_user(
-        db, user.id, pay.member_id, "Payment not received",
-        f"Your {pay.kind} payment of ₹{pay.amount:,.2f} (reference {pay.reference}) could not be "
-        f"confirmed.\n\nReason: {pay.rejection_reason}\n\nPlease check the reference and try again.",
-        pay.sangha_id,
-        preference_category="payment_reminders",
-    )
-    db.commit()
-    return {"detail": "Payment rejected."}
-
-
-# =====================================================================
-# SANGHA CONTRIBUTIONS (every member, every day, debt or not)
-# =====================================================================
-
-# Sangha rule: every member pays Rs 100 ONCE A WEEK, on any day of that week. Change the amount here.
-CONTRIBUTION_PER_WEEK = Decimal("100")
-WEEKS_SHOWN = 8                          # how many recent weeks My Payments lists
-
-
-def _week_start(d: date) -> date:
-    """The Monday of the week that contains d. A week runs Monday to Sunday."""
-    return d - timedelta(days=d.weekday())
-
-
-def _today_ist() -> date:
-    """Today's date in India, so a payment at 7 AM IST is not treated as yesterday."""
-    return (datetime.utcnow() + timedelta(hours=5, minutes=30)).date()
-
-
-# ---------------- member: this week + recent weeks ----------------
-@app.get("/sangha-savings/contributions")
-def get_my_contributions(
-    db: Session = Depends(get_db),
-    current_user_id=Depends(get_current_user),
-):
-    user = _load_user(db, current_user_id)
-    if user.role != "member":
-        raise HTTPException(status_code=403, detail="Only members have contributions.")
-
-    today = _today_ist()
-    this_week = _week_start(today)
-    next_week = this_week + timedelta(days=7)
-
-    # Weeks before the member's first confirmed contribution are not counted as missed
-    first_confirmed = (
-        db.query(func.min(Contribution.for_date))
-        .filter(Contribution.member_id == user.id, Contribution.status == "Confirmed")
-        .scalar()
-    )
-    first_week = _week_start(first_confirmed) if first_confirmed else this_week
-    window_start = max(first_week, this_week - timedelta(weeks=WEEKS_SHOWN - 1))
-
-    rows = (
-        db.query(Contribution)
-        .filter(
-            Contribution.member_id == user.id,
-            Contribution.status.in_(("Pending", "Confirmed")),
-            Contribution.for_date >= window_start,
-            Contribution.for_date < next_week,
-        )
-        .all()
-    )
-    by_week: dict[date, str] = {}
-    for r in rows:
-        wk = _week_start(r.for_date)
-        if r.status == "Confirmed" or wk not in by_week:      # confirmed beats pending
-            by_week[wk] = r.status
-
-    weeks = []
-    wk = window_start
-    while wk <= this_week:
-        st = by_week.get(wk)
-        if st == "Confirmed":
-            state = "paid"
-        elif st == "Pending":
-            state = "waiting"
-        elif wk < this_week:
-            state = "missed"
-        else:
-            state = "due"
-        end = wk + timedelta(days=6)
-        weeks.append({
-            "start": wk.isoformat(), "end": end.isoformat(), "state": state,
-            "label": f"{wk:%d %b} - {end:%d %b %Y}",
-        })
-        wk += timedelta(days=7)
-
-    this_state = weeks[-1]["state"]
-    month_start = today.replace(day=1)
-    paid_this_month = (
-        db.query(func.coalesce(func.sum(Contribution.amount), 0))
-        .filter(
-            Contribution.member_id == user.id,
-            Contribution.status == "Confirmed",
-            Contribution.for_date >= month_start,
-            Contribution.for_date <= today,
-        )
-        .scalar()
-    )
-    year_total = (
-        db.query(func.coalesce(func.sum(Contribution.amount), 0))
-        .filter(
-            Contribution.member_id == user.id,
-            Contribution.status == "Confirmed",
-            Contribution.for_date >= today.replace(month=1, day=1),
-        )
-        .scalar()
-    )
-
-    # History, grouped by the payment (batch) the member made
-    all_rows = (
-        db.query(Contribution)
-        .filter(Contribution.member_id == user.id)
-        .order_by(Contribution.created_at.desc())
-        .limit(300)
-        .all()
-    )
-    batches: dict = {}
-    for r in all_rows:
-        b = batches.setdefault(r.batch_id, {
-            "batchId": r.batch_id, "reference": r.reference, "amount": ZERO, "weeks": set(),
-            "status": r.status, "createdAt": r.created_at.isoformat(),
-            "rejectionReason": r.rejection_reason,
-        })
-        b["amount"] += _d(r.amount)
-        b["weeks"].add(_week_start(r.for_date).isoformat())
-    history = [
-        {**b, "amount": float(b["amount"]), "weeks": sorted(b["weeks"])}
-        for b in list(batches.values())[:50]
-    ]
-
-    account = _account_for(db, user.sangha_id) if user.sangha_id else None
-    blocker = None
-    if not user.sangha_id:
-        blocker = "You are not currently assigned to a Sangha."
-    elif not account or account.status != "Active":
-        blocker = "No active Sangha Savings Account is available."
-    elif this_state == "paid":
-        blocker = f"This week's contribution is paid. You can pay again from {next_week:%A, %d %b %Y}."
-    elif this_state == "waiting":
-        blocker = (
-            "This week's contribution is waiting for the admin to confirm. "
-            f"You can pay again from {next_week:%A, %d %b %Y}."
-        )
-
-    # ---- month calendar: only the day the member PAID is coloured, not the whole week ----
-    n_days = calendar.monthrange(today.year, today.month)[1]
-    month_last = today.replace(day=n_days)
-    month_rows = (
-        db.query(Contribution)
-        .filter(
-            Contribution.member_id == user.id,
-            Contribution.status.in_(("Pending", "Confirmed")),
-            Contribution.for_date >= _week_start(month_start),
-            Contribution.for_date <= month_last,
-        )
-        .all()
-    )
-    day_state: dict[date, str] = {}
-    paid_weeks: set[date] = set()
-    for r in month_rows:
-        if r.status == "Confirmed" or r.for_date not in day_state:     # confirmed beats waiting
-            day_state[r.for_date] = "paid" if r.status == "Confirmed" else "waiting"
-        paid_weeks.add(_week_start(r.for_date))
-
-    days = []
-    for i in range(1, n_days + 1):
-        d = today.replace(day=i)
-        wk = _week_start(d)
-        if d in day_state:
-            state = day_state[d]                       # the day the payment was made
-        elif wk in paid_weeks:
-            state = "none"                             # this week is already paid on another day
-        elif wk == this_week:
-            state = "due"                              # any day of this week can be used to pay
-        elif wk < this_week and first_confirmed is not None and wk >= first_week:
-            state = "missed"                           # a week after their first payment with no payment
-        elif wk < this_week:
-            state = "none"                             # before their first payment: not a miss
-        else:
-            state = "upcoming"
-        days.append({"date": d.isoformat(), "day": i, "state": state})
-
-    return {
-        "month": today.strftime("%B %Y"),
-        "daysInMonth": n_days,
-        "days": days,
-        "today": today.isoformat(),
-        "weekStart": this_week.isoformat(),
-        "weekEnd": (this_week + timedelta(days=6)).isoformat(),
-        "weekLabel": f"{this_week:%d %b} - {(this_week + timedelta(days=6)):%d %b %Y}",
-        "nextPaymentFrom": next_week.isoformat(),
-        "weeklyAmount": float(CONTRIBUTION_PER_WEEK),
-        "thisWeek": this_state,
-        "weeks": weeks,
-        "weeksPaid": sum(1 for w in weeks if w["state"] == "paid"),
-        "weeksTotal": len(weeks),
-        "paidAmount": float(_d(paid_this_month)),
-        "dueNow": float(CONTRIBUTION_PER_WEEK) if this_state == "due" else 0.0,
-        "yearTotal": float(_d(year_total)),
-        "history": history,
-        "canPay": blocker is None,
-        "payBlocker": blocker,
-    }
-
-
-# ---------------- member: report a contribution payment ----------------
-@app.post("/sangha-savings/contributions")
-def create_contribution(
-    payload: ContributionCreate,
-    db: Session = Depends(get_db),
-    current_user_id=Depends(get_current_user),
-):
-    """A member pays ONE contribution per week (Monday to Sunday), on any day of that week.
-    The server decides the week from today's date; the browser cannot choose it."""
-    user = _load_user(db, current_user_id)
-    if user.role != "member":
-        raise HTTPException(status_code=403, detail="Only members can pay contributions.")
-    if not user.sangha_id:
-        raise HTTPException(status_code=400, detail="You are not currently assigned to a Sangha.")
-
-    sangha = db.query(Sanghas).filter(Sanghas.id == user.sangha_id).first()
-    account = _account_for(db, user.sangha_id)
-    if not sangha or not account or account.status != "Active":
-        raise HTTPException(status_code=400, detail="No active Sangha Savings Account is available.")
-
-    today = _today_ist()
-    week_start = _week_start(today)
-    week_end = week_start + timedelta(days=6)
-    next_week = week_start + timedelta(days=7)
-    already = (
-        "You have already paid this week's contribution (or it is waiting for confirmation). "
-        f"You can pay again from {next_week:%A, %d %b %Y}."
-    )
-
-    # Any pending or confirmed payment in this week reserves the weekly payment slot.
-    taken = (
-        db.query(Contribution.id)
-        .filter(
-            Contribution.member_id == user.id,
-            Contribution.status.in_(("Pending", "Confirmed")),
-            Contribution.for_date >= week_start,
-            Contribution.for_date <= week_end,
-        )
-        .first()
-    )
-    if taken:
-        raise HTTPException(status_code=409, detail=already)
-
-    # The weekly amount must be covered by the bank balance
-    _require_balance(db, user, CONTRIBUTION_PER_WEEK, "weekly contribution")
-
-    batch_id = str(uuid.uuid4())
-    db.add(Contribution(
-        batch_id=batch_id, member_id=user.id, sangha_id=sangha.id,
-        for_date=today,                          # the day the member paid (shown on the calendar)
-        amount=CONTRIBUTION_PER_WEEK, reference=payload.reference.strip(),
-        status="Pending", created_at=datetime.utcnow(),
-    ))
-
-    if sangha.admin_id:
-        _notify_user(
-            db, user.id, sangha.admin_id, "Contribution to confirm",
-            f"{user.fullname} reports paying the weekly Sangha contribution of {CONTRIBUTION_PER_WEEK:,.2f} "
-            f"for the week of {week_start:%d %b %Y}, paid on {today:%d %b %Y} (reference {payload.reference.strip()}). "
-            "Please confirm once the money is received.",
-            sangha.id,
-            preference_category="payment_reminders",
-        )
-
-    try:
-        db.commit()
-    except IntegrityError:        # two requests in the same week: the unique index stops the second
-        db.rollback()
-        raise HTTPException(status_code=409, detail=already)
-
-    return {
-        "message": "Contribution submitted. It counts once the admin confirms it.",
-        "batchId": batch_id,
-        "weekStart": week_start.isoformat(),
-        "paidOn": today.isoformat(),
-    }
-
-
-# ---------------- admin: list, confirm, reject ----------------
-def _contributions_query(db: Session, user: User):
-    if user.role not in ("admin", "superadmin"):
-        raise HTTPException(status_code=403, detail="Only admin and superadmin can view contributions.")
-    q = (
-        db.query(Contribution, Sanghas, User)
-        .join(Sanghas, Sanghas.id == Contribution.sangha_id)
-        .join(User, User.id == Contribution.member_id)
-        .filter(Contribution.member_id != user.id)
-    )
-    if user.role == "admin":
-        q = q.filter(Sanghas.admin_id == user.id)
-    return q
-
-
-@app.get("/sangha-savings/reports/sanghas")
-def report_sanghas(
-    db: Session = Depends(get_db),
-    current_user_id=Depends(get_current_user),
-):
-    """Return only Sanghas the current admin may include in a report."""
-    user = _load_user(db, current_user_id)
-    if user.role not in ("admin", "superadmin"):
-        raise HTTPException(status_code=403, detail="Only admins can download member reports.")
-    sangha_query = db.query(Sanghas)
-    if user.role == "admin":
-        sangha_query = sangha_query.filter(Sanghas.admin_id == user.id)
-    sanghas = sangha_query.order_by(Sanghas.name.asc()).all()
-    return {
-        "role": str(user.role.value if hasattr(user.role, "value") else user.role),
-        "sanghas": [{"id": sangha.id, "name": sangha.name} for sangha in sanghas],
-    }
-
-
-@app.get("/sangha-savings/reports/members.xlsx")
-def download_member_report(
-    sangha_id: int = Query(...),
-    month: str = Query(..., pattern=r"^\d{4}-\d{2}$"),
-    db: Session = Depends(get_db),
-    current_user_id=Depends(get_current_user),
-):
-    """Export the selected Sangha's monthly member account book."""
-    user = _load_user(db, current_user_id)
-    if user.role not in ("admin", "superadmin"):
-        raise HTTPException(status_code=403, detail="Only admins can download member reports.")
-    try:
-        month_start = date.fromisoformat(f"{month}-01")
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail="Month must be a valid YYYY-MM value.") from exc
-    next_month = (month_start.replace(day=28) + timedelta(days=4)).replace(day=1)
-    month_start_dt = datetime.combine(month_start, datetime.min.time())
-    next_month_dt = datetime.combine(next_month, datetime.min.time())
-
-    sangha_query = db.query(Sanghas).filter(Sanghas.id == sangha_id)
-    if user.role == "admin":
-        sangha_query = sangha_query.filter(Sanghas.admin_id == user.id)
-    sangha = sangha_query.first()
-    if not sangha:
-        raise HTTPException(status_code=403, detail="You cannot download a report for that Sangha.")
-
-    members = (
-        db.query(User)
-        .filter(User.sangha_id == sangha.id, User.role == Role.member)
-        .order_by(User.fullname.asc())
-        .all()
-    )
-    member_ids = [member.id for member in members]
-    report_rows = {
-        member.id: {
-            "member": member,
-            "weekly": [ZERO for _ in range(5 if calendar.monthrange(month_start.year, month_start.month)[1] > 28 else 4)],
-            "attendance": [],
-            "fine_assessed": ZERO,
-            "interest_paid": ZERO,
-            "debt_given": ZERO,
-        }
-        for member in members
-    }
-    week_count = 5 if calendar.monthrange(month_start.year, month_start.month)[1] > 28 else 4
-
-    if member_ids:
-        for contribution in (
-            db.query(Contribution)
-            .filter(
-                Contribution.sangha_id == sangha.id,
-                Contribution.member_id.in_(member_ids),
-                Contribution.status == "Confirmed",
-                Contribution.for_date >= month_start,
-                Contribution.for_date < next_month,
-            )
-            .all()
-        ):
-            # Report weeks are seven-day accounting periods within the selected month.
-            week_index = min((contribution.for_date.day - 1) // 7, week_count - 1)
-            report_rows[contribution.member_id]["weekly"][week_index] += _d(contribution.amount)
-
-        for record, session in (
-            db.query(AttendanceRecord, AttendanceSession)
-            .join(AttendanceSession, AttendanceSession.id == AttendanceRecord.session_id)
-            .filter(
-                AttendanceRecord.member_id.in_(member_ids),
-                AttendanceSession.sangha_id == sangha.id,
-                AttendanceSession.meeting_date >= month_start,
-                AttendanceSession.meeting_date < next_month,
-            )
-            .all()
-        ):
-            member_report = report_rows[record.member_id]
-            member_report["attendance"].append(bool(record.present))
-            member_report["fine_assessed"] += _d(record.fine_amount)
-
-        for request in (
-            db.query(FundRequest)
-            .filter(
-                FundRequest.member_id.in_(member_ids),
-                FundRequest.sangha_id == sangha.id,
-                FundRequest.disbursed_at.isnot(None),
-                FundRequest.disbursed_at >= month_start_dt,
-                FundRequest.disbursed_at < next_month_dt,
-            )
-            .all()
-        ):
-            report_rows[request.member_id]["debt_given"] += _d(request.amount_approved or ZERO)
-
-        for repayment in (
-            db.query(FundRepayment)
-            .filter(
-                FundRepayment.member_id.in_(member_ids),
-                FundRepayment.sangha_id == sangha.id,
-                FundRepayment.paid_at >= month_start_dt,
-                FundRepayment.paid_at < next_month_dt,
-            )
-            .all()
-        ):
-            report_rows[repayment.member_id]["interest_paid"] += _d(repayment.interest)
-
-    workbook = Workbook()
-    sheet = workbook.active
-    sheet.title = month_start.strftime("%b %Y")[:31]
-    headers = [
-        "Sangha Name", "Sangha Code", "Debt Given (₹)", "Member Name", "Phone Number",
-        "Week 1 Contribution (₹)", "Week 2 Contribution (₹)", "Week 3 Contribution (₹)",
-        "Week 4 Contribution (₹)",
-    ]
-    if week_count == 5:
-        headers.append("Week 5 Contribution (₹)")
-    headers.extend(["Attendance (Y/N)", "Attendance Fine (₹)", "Interest Paid (₹)", "Total Money Collected (₹)"])
-    sheet.append(headers)
-    for cell in sheet[1]:
-        cell.font = Font(bold=True, color="FFFFFF")
-        cell.fill = PatternFill("solid", fgColor="373276")
-        cell.alignment = Alignment(vertical="center", wrap_text=True)
-    fine_header_column = 11 if week_count == 4 else 12
-    sheet.cell(1, fine_header_column).comment = Comment(
-        "This value is from attendance_records.fine_amount and represents fines assessed for absences. "
-        "The database does not record whether these fines were actually paid.",
-        "RS-Sangha",
-    )
-
-    for row_index, data in enumerate(report_rows.values(), start=2):
-        member = data["member"]
-        weekly = data["weekly"]
-        attendance = "Y" if any(data["attendance"]) else "N"
-        attendance_column = 6 + week_count
-        interest_column = attendance_column + 2
-        sheet.append([
-            sangha.name, sangha.code or "", float(data["debt_given"]), member.fullname or "",
-            member.phone or "", *[float(amount) for amount in weekly], attendance,
-            float(data["fine_assessed"]), float(data["interest_paid"]),
-            f"=SUM(F{row_index}:{get_column_letter(5 + week_count)}{row_index})+{get_column_letter(fine_header_column)}{row_index}+{get_column_letter(interest_column)}{row_index}",
-        ])
-
-    data_last_row = len(report_rows) + 1
-    total_row = data_last_row + 1
-    sheet.cell(total_row, 1, "TOTAL")
-    sheet.cell(total_row, 1).font = Font(bold=True, color="FFFFFF")
-    for cell in sheet[total_row]:
-        cell.fill = PatternFill("solid", fgColor="373276")
-        cell.font = Font(bold=True, color="FFFFFF")
-    for column in [3, *range(6, 6 + week_count), fine_header_column, fine_header_column + 1, fine_header_column + 2]:
-        letter = get_column_letter(column)
-        if data_last_row >= 2:
-            sheet.cell(total_row, column, f"=SUM({letter}2:{letter}{data_last_row})")
-        else:
-            sheet.cell(total_row, column, 0)
-
-    widths = [22, 16, 19, 26, 18] + [20] * week_count + [17, 24, 18, 25]
-    for index, width in enumerate(widths, start=1):
-        sheet.column_dimensions[get_column_letter(index)].width = width
-    currency_columns = [3, *range(6, 6 + week_count), fine_header_column, fine_header_column + 1, fine_header_column + 2]
-    border = Border(
-        left=Side(style="thin", color="D9DCE8"),
-        right=Side(style="thin", color="D9DCE8"),
-        top=Side(style="thin", color="D9DCE8"),
-        bottom=Side(style="thin", color="D9DCE8"),
-    )
-    for row in sheet.iter_rows(min_row=1, max_row=total_row, min_col=1, max_col=len(headers)):
-        for cell in row:
-            cell.alignment = Alignment(vertical="center", wrap_text=cell.row == 1)
-            cell.border = border
-            if 2 <= cell.row <= data_last_row and cell.row % 2 == 1:
-                cell.fill = PatternFill("solid", fgColor="F5F7FB")
-        for column in currency_columns:
-            cell = sheet.cell(row[0].row, column)
-            cell.number_format = '₹#,##0.00'
-    sheet.freeze_panes = "A2"
-    sheet.auto_filter.ref = f"A1:{get_column_letter(len(headers))}{max(data_last_row, 1)}"
-    sheet.row_dimensions[1].height = 38
-    sheet.row_dimensions[total_row].height = 24
-    sheet.page_setup.orientation = "landscape"
-    sheet.page_setup.fitToWidth = 1
-    sheet.page_setup.fitToHeight = 0
-    sheet.sheet_properties.pageSetUpPr.fitToPage = True
-    sheet.print_title_rows = "1:1"
-    sheet.print_area = f"A1:{get_column_letter(len(headers))}{total_row}"
-
-    output = BytesIO()
-    workbook.save(output)
-    output.seek(0)
-    safe_sangha_name = re.sub(r"[^A-Za-z0-9_-]+", "_", sangha.name).strip("_-") or f"Sangha_{sangha.id}"
-    filename = f"{safe_sangha_name}_{month_start.strftime('%B_%Y')}.xlsx"
-    return StreamingResponse(
-        output,
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
-    )
-
-
-@app.get("/sangha-savings/contributions/pending")
-def list_pending_contributions(
-    db: Session = Depends(get_db),
-    current_user_id=Depends(get_current_user),
-):
-    user = _load_user(db, current_user_id)
-    rows = (
-        _contributions_query(db, user)
-        .filter(Contribution.status == "Pending")
-        .order_by(Contribution.created_at.asc(), Contribution.for_date.asc())
-        .all()
-    )
-    batches: dict = {}
-    for c, s, m in rows:
-        b = batches.setdefault(c.batch_id, {
-            "batchId": c.batch_id, "memberName": m.fullname, "sanghaName": s.name,
-            "reference": c.reference, "amount": ZERO, "weeks": set(), "createdAt": c.created_at.isoformat(),
-        })
-        b["amount"] += _d(c.amount)
-        b["weeks"].add(_week_start(c.for_date).isoformat())
-    return {"items": [{**b, "amount": float(b["amount"]), "weeks": sorted(b["weeks"])} for b in batches.values()]}
-
-
-def _staff_contribution_batch(db: Session, current_user_id, batch_id: str):
-    user = _load_user(db, current_user_id)
-    if user.role not in ("admin", "superadmin"):
-        raise HTTPException(status_code=403, detail="Only admin and superadmin can do this.")
-
-    rows = (
-        db.query(Contribution)
-        .filter(Contribution.batch_id == batch_id, Contribution.status == "Pending")
-        .with_for_update()
-        .all()
-    )
-    if not rows:
-        raise HTTPException(status_code=404, detail="Contribution not found or already reviewed.")
-
-    sangha = db.query(Sanghas).filter(Sanghas.id == rows[0].sangha_id).first()
-    if user.role == "admin" and (not sangha or sangha.admin_id != user.id):
-        raise HTTPException(status_code=403, detail="You do not manage this Sangha.")
-    if rows[0].member_id == user.id:
-        raise HTTPException(status_code=403, detail="You cannot act on your own contribution.")
-    return user, rows
-
-
-@app.post("/sangha-savings/contributions/{batch_id}/confirm")
-def confirm_contribution(
-    batch_id: str,
-    db: Session = Depends(get_db),
-    current_user_id=Depends(get_current_user),
-):
-    user, rows = _staff_contribution_batch(db, current_user_id, batch_id)
-    total = sum((_d(r.amount) for r in rows), ZERO)
-
-    account = _account_for(db, rows[0].sangha_id, lock=True)
-    if not account:
-        raise HTTPException(status_code=400, detail="No Sangha Savings Account found.")
-
-    _store_balance(account, _balance(account) + total)   # contributions grow the Sangha fund
-    _apply_balance_change(db, rows[0].member_id, -total)  # debit the member
-
-    now = datetime.utcnow()
-    for r in rows:
-        r.status = "Confirmed"
-        r.reviewed_by = user.id
-        r.reviewed_at = now
-
-    _notify_user(
-        db, user.id, rows[0].member_id, "Contribution confirmed",
-        f"Your Sangha contribution of ₹{total:,.2f} for the week of {_week_start(rows[0].for_date):%d %b %Y} has been received. Thank you.",
-        rows[0].sangha_id,
-        preference_category="payment_reminders",
-    )
-    db.commit()
-    return {"detail": "Contribution confirmed.", "amount": float(total)}
-
-
-@app.post("/sangha-savings/contributions/{batch_id}/reject")
-def reject_contribution(
-    batch_id: str,
-    payload: FundPaymentReject,
-    db: Session = Depends(get_db),
-    current_user_id=Depends(get_current_user),
-):
-    user, rows = _staff_contribution_batch(db, current_user_id, batch_id)
-    total = sum((_d(r.amount) for r in rows), ZERO)
-
-    now = datetime.utcnow()
-    for r in rows:
-        r.status = "Rejected"
-        r.rejection_reason = payload.reason.strip()
-        r.reviewed_by = user.id
-        r.reviewed_at = now
-
-    _notify_user(
-        db, user.id, rows[0].member_id, "Contribution not received",
-        f"Your contribution of ₹{total:,.2f} (reference {rows[0].reference}) could not be confirmed.\n\n"
-        f"Reason: {payload.reason.strip()}\n\nPlease check the reference and try again.",
-        rows[0].sangha_id,
-        preference_category="payment_reminders",
-    )
-    db.commit()
-    return {"detail": "Contribution rejected."}
 
 
 @app.get("/me/employment-profile")
@@ -5206,336 +2996,148 @@ def update_employment_profile(
     }
 
 
-# =====================================================================
-# MEMBER ATTENDANCE  (admin only - and only for the Sanghas that admin manages)
-# =====================================================================
-ATTENDANCE_FINE_PER_HEAD = Decimal("25")      # Sangha rule: 25 rupees for every absentee. Change here.
-ATTENDANCE_ROLES = ("member", "subadmin")     # everyone assigned to the Sangha is marked
+@app.get("/superadmin/global-search")
+def superadmin_global_search(
+    category: str = Query(...),
+    q: str = Query("", max_length=100),
+    db: Session = Depends(get_db),
+    current_user_id=Depends(get_current_user),
+):
+    _require_superadmin(db, current_user_id)
+    search = (q or "").strip()
+    if not search:
+        return {"results": []}
+
+    category_key = category.strip().lower()
+    if category_key == "admin":
+        rows = (
+            db.query(User)
+            .filter(User.role == "admin", User.fullname.ilike(f"%{search}%"))
+            .order_by(User.fullname.asc())
+            .limit(25)
+            .all()
+        )
+        return {"results": [{"id": row.id, "name": row.fullname} for row in rows]}
+
+    if category_key in ("sangha", "sanghas"):
+        rows = (
+            db.query(Sanghas)
+            .filter(Sanghas.name.ilike(f"%{search}%"))
+            .order_by(Sanghas.name.asc())
+            .limit(25)
+            .all()
+        )
+        return {"results": [{"id": row.id, "name": row.name} for row in rows]}
+
+    if category_key in ("member", "members"):
+        rows = (
+            db.query(User)
+            .filter(User.role == "member", User.fullname.ilike(f"%{search}%"))
+            .order_by(User.fullname.asc())
+            .limit(25)
+            .all()
+        )
+        return {"results": [{"id": row.id, "name": row.fullname} for row in rows]}
+
+    raise HTTPException(status_code=400, detail="Invalid search category.")
 
 
-def _attendance_admin(db: Session, current_user_id, sangha_id: int):
-    """The logged-in user must be an ADMIN and must manage this exact Sangha."""
-    user = _load_user(db, current_user_id)
-    if user.role != "admin":
-        raise HTTPException(status_code=403, detail="Only a Sangha admin can take attendance.")
-    sangha = db.query(Sanghas).filter(Sanghas.id == sangha_id, Sanghas.admin_id == user.id).first()
+@app.get("/superadmin/global-search/Admin/{admin_id}")
+def superadmin_admin_details(
+    admin_id: int,
+    db: Session = Depends(get_db),
+    current_user_id=Depends(get_current_user),
+):
+    _require_superadmin(db, current_user_id)
+    admin = db.query(User).filter(User.id == admin_id, User.role == "admin").first()
+    if not admin:
+        raise HTTPException(status_code=404, detail="Admin not found.")
+
+    sanghas = db.query(Sanghas).filter(Sanghas.admin_id == admin.id).order_by(Sanghas.name.asc()).all()
+    sangha_ids = [sangha.id for sangha in sanghas]
+    counts = {}
+    if sangha_ids:
+        rows = (
+            db.query(User.sangha_id, func.count(User.id))
+            .filter(User.role == "member", User.sangha_id.in_(sangha_ids))
+            .group_by(User.sangha_id)
+            .all()
+        )
+        counts = {sangha_id: int(count) for sangha_id, count in rows}
+
+    return {
+        "id": admin.id,
+        "fullname": admin.fullname,
+        "phone": admin.phone,
+        "email": admin.email,
+        "status": "Active" if admin.isActive else "Inactive",
+        "adminSince": admin.admin_since.isoformat() if admin.admin_since else None,
+        "managedSanghaCount": len(sanghas),
+        "sanghas": [
+            {"id": sangha.id, "name": sangha.name, "memberCount": counts.get(sangha.id, 0)}
+            for sangha in sanghas
+        ],
+    }
+
+
+@app.get("/superadmin/global-search/Sangha/{sangha_id}")
+def superadmin_sangha_details(
+    sangha_id: int,
+    db: Session = Depends(get_db),
+    current_user_id=Depends(get_current_user),
+):
+    _require_superadmin(db, current_user_id)
+    sangha = db.query(Sanghas).filter(Sanghas.id == sangha_id).first()
     if not sangha:
-        raise HTTPException(status_code=403, detail="You can only take attendance for the Sanghas you manage.")
-    return user, sangha
+        raise HTTPException(status_code=404, detail="Sangha not found.")
 
-
-def _sangha_attendees(db: Session, sangha_id: int) -> list[User]:
-    return (
+    members = (
         db.query(User)
-        .filter(User.sangha_id == sangha_id, User.role.in_(ATTENDANCE_ROLES))
-        .order_by(User.fullname.asc(), User.id.asc())
+        .filter(User.role == "member", User.sangha_id == sangha.id)
+        .order_by(User.fullname.asc())
         .all()
     )
+    creator = db.query(User.fullname).filter(User.id == sangha.created_by).first()
+    assigned_admin = db.query(User.fullname).filter(User.id == sangha.admin_id).first() if sangha.admin_id else None
 
-
-def _attendance_totals(records) -> dict:
-    present = sum(1 for r in records if r.present)
     return {
-        "present": present,
-        "absent": len(records) - present,
-        "fineTotal": float(sum((_d(r.fine_amount) for r in records), ZERO)),
+        "id": sangha.id,
+        "name": sangha.name,
+        "code": sangha.code,
+        "memberCount": len(members),
+        "createdAt": sangha.created_at.isoformat() if sangha.created_at else None,
+        "createdBy": creator[0] if creator else "Not available",
+        "assignedAdmin": assigned_admin[0] if assigned_admin else "Not available",
+        "status": "Active" if sangha.isActive else "Inactive",
+        "address": ", ".join(part for part in (sangha.address, sangha.city, sangha.state) if part) or None,
+        "members": [
+            {"id": member.id, "fullname": member.fullname, "phone": member.phone}
+            for member in members
+        ],
     }
 
 
-def _attendance_members(db: Session, sangha_id: int, session: AttendanceSession | None) -> list[dict]:
-    """Everyone to mark: the current members, plus anyone already on the saved sheet.
-    present is true / false when marked, None when still to be marked."""
-    saved = {r.member_id: r for r in session.records} if session else {}
-    people = {u.id: u for u in _sangha_attendees(db, sangha_id)}
-    for member_id in saved:
-        if member_id not in people:                      # left the Sangha after the sheet was taken
-            u = db.query(User).filter(User.id == member_id).first()
-            if u:
-                people[member_id] = u
-    rows = []
-    for u in sorted(people.values(), key=lambda x: (x.fullname.lower(), x.id)):
-        rec = saved.get(u.id)
-        rows.append({
-            "id": u.id, "name": u.fullname, "phone": u.phone,
-            "role": u.role.value if hasattr(u.role, "value") else u.role,
-            "present": rec.present if rec else None,
-            "fine": float(_d(rec.fine_amount)) if rec else 0.0,
-        })
-    return rows
+@app.get("/superadmin/global-search/Member/{member_id}")
+def superadmin_member_search_details(
+    member_id: int,
+    db: Session = Depends(get_db),
+    current_user_id=Depends(get_current_user),
+):
+    _require_superadmin(db, current_user_id)
+    member = db.query(User).filter(User.id == member_id, User.role == "member").first()
+    if not member:
+        raise HTTPException(status_code=404, detail="Member not found.")
 
+    sangha = db.query(Sanghas).filter(Sanghas.id == member.sangha_id).first() if member.sangha_id else None
+    assigned_admin = db.query(User.fullname).filter(User.id == sangha.admin_id).first() if sangha and sangha.admin_id else None
 
-def _attendance_session_payload(db: Session, session: AttendanceSession, sangha: Sanghas) -> dict:
     return {
-        "id": session.id,
-        "sanghaId": sangha.id,
-        "sanghaName": sangha.name,
-        "date": session.meeting_date.isoformat(),
-        "finePerHead": float(_d(session.fine_per_head)),
-        "takenAt": session.created_at.isoformat(),
-        "updatedAt": session.updated_at.isoformat() if session.updated_at else None,
-        **_attendance_totals(session.records),
-        "members": _attendance_members(db, sangha.id, session),
+        "id": member.id,
+        "fullname": member.fullname,
+        "phone": member.phone,
+        "address": member.address,
+        "sanghaJoinedAt": member.sangha_joined_at.isoformat() if member.sangha_joined_at else None,
+        "sanghaName": sangha.name if sangha else None,
+        "isVerified": member.isVerified,
+        "assignedAdmin": assigned_admin[0] if assigned_admin else None,
     }
-
-
-def _absent_message(sangha: Sanghas, meeting_date: date, fine: Decimal) -> str:
-    return (
-        f"You are absent in {sangha.name} on {meeting_date:%d %b %Y}. "
-        f"You have to pay a penalty of {('₹' + format(fine, ',.2f')).replace('.00', '')} to the Sangha."
-    )
-
-
-@app.get("/attendance/sanghas")
-def attendance_my_sanghas(
-    db: Session = Depends(get_db),
-    current_user_id=Depends(get_current_user),
-):
-    """Only the Sanghas this admin manages."""
-    user = _load_user(db, current_user_id)
-    if user.role != "admin":
-        raise HTTPException(status_code=403, detail="Only a Sangha admin can take attendance.")
-    sanghas = (
-        db.query(Sanghas)
-        .filter(Sanghas.admin_id == user.id, Sanghas.isActive.is_(True))
-        .order_by(Sanghas.name.asc())
-        .all()
-    )
-    out = []
-    for s in sanghas:
-        last = (
-            db.query(func.max(AttendanceSession.meeting_date))
-            .filter(AttendanceSession.sangha_id == s.id)
-            .scalar()
-        )
-        out.append({
-            "id": s.id, "name": s.name, "code": s.code, "city": s.city,
-            "membersCount": len(_sangha_attendees(db, s.id)),
-            "lastAttendanceDate": last.isoformat() if last else None,
-        })
-    return out
-
-
-@app.get("/attendance/sanghas/{sangha_id}/members")
-def attendance_members(
-    sangha_id: int,
-    meeting_date: date | None = None,
-    db: Session = Depends(get_db),
-    current_user_id=Depends(get_current_user),
-):
-    """The people to mark on a date. If a sheet already exists for that date it comes back too,
-    with each member's saved Yes / No, so the admin can update it."""
-    _, sangha = _attendance_admin(db, current_user_id, sangha_id)
-    day = meeting_date or _today_ist()
-    session = (
-        db.query(AttendanceSession)
-        .filter(AttendanceSession.sangha_id == sangha.id, AttendanceSession.meeting_date == day)
-        .first()
-    )
-    return {
-        "sangha": {"id": sangha.id, "name": sangha.name},
-        "date": day.isoformat(),
-        "finePerHead": float(ATTENDANCE_FINE_PER_HEAD),
-        "session": (
-            {"id": session.id, "takenAt": session.created_at.isoformat(),
-             "updatedAt": session.updated_at.isoformat() if session.updated_at else None}
-            if session else None
-        ),
-        "members": _attendance_members(db, sangha.id, session),
-    }
-
-
-@app.post("/attendance/sanghas/{sangha_id}")
-def attendance_submit(
-    sangha_id: int,
-    payload: AttendanceSubmit,
-    db: Session = Depends(get_db),
-    current_user_id=Depends(get_current_user),
-):
-    """Save the sheet for one date: every member Yes / No, Rs 25 fine per absentee, and a message
-    to each absentee. A date can be saved once; later changes go through the update endpoint."""
-    admin, sangha = _attendance_admin(db, current_user_id, sangha_id)
-    today = _today_ist()
-    day = payload.meeting_date
-    if day > today:
-        raise HTTPException(status_code=422, detail="Attendance cannot be taken for a future date.")
-    if day < today - timedelta(days=365):
-        raise HTTPException(status_code=422, detail="That date is too far in the past.")
-
-    existing = (
-        db.query(AttendanceSession.id)
-        .filter(AttendanceSession.sangha_id == sangha.id, AttendanceSession.meeting_date == day)
-        .first()
-    )
-    if existing:
-        raise HTTPException(
-            status_code=409,
-            detail=f"Attendance for {day:%d %b %Y} is already saved. Use Update Attendance to change it.",
-        )
-
-    attendees = {u.id: u for u in _sangha_attendees(db, sangha.id)}
-    if not attendees:
-        raise HTTPException(status_code=422, detail="This Sangha has no members to mark.")
-
-    marks: dict[int, bool] = {}
-    for m in payload.records:
-        if m.member_id in marks:
-            raise HTTPException(status_code=422, detail="A member appears more than once.")
-        if m.member_id not in attendees:
-            raise HTTPException(status_code=422, detail="One of the people marked is not a member of this Sangha.")
-        marks[m.member_id] = m.present
-    missing = [attendees[i].fullname for i in attendees if i not in marks]
-    if missing:
-        raise HTTPException(
-            status_code=422,
-            detail="Mark Yes or No for every member before submitting. Not marked: " + ", ".join(missing[:5])
-                   + ("..." if len(missing) > 5 else ""),
-        )
-
-    session = AttendanceSession(
-        sangha_id=sangha.id, meeting_date=day, fine_per_head=ATTENDANCE_FINE_PER_HEAD,
-        taken_by=admin.id, created_at=datetime.utcnow(),
-    )
-    db.add(session)
-    db.flush()
-    for member_id, present in marks.items():
-        db.add(AttendanceRecord(
-            session_id=session.id, member_id=member_id, present=present,
-            fine_amount=ZERO if present else ATTENDANCE_FINE_PER_HEAD,
-        ))
-        if not present:
-            _notify_user(
-                db, admin.id, member_id, "You were marked absent",
-                _absent_message(sangha, day, ATTENDANCE_FINE_PER_HEAD), sangha.id,
-                preference_category="attendance_notifications",
-            )
-
-    try:
-        db.commit()
-    except IntegrityError:
-        db.rollback()
-        raise HTTPException(
-            status_code=409,
-            detail=f"Attendance for {day:%d %b %Y} is already saved. Use Update Attendance to change it.",
-        )
-    db.refresh(session)
-    return {"message": "Attendance saved.", "session": _attendance_session_payload(db, session, sangha)}
-
-
-@app.get("/attendance/sanghas/{sangha_id}/sessions")
-def attendance_history(
-    sangha_id: int,
-    limit: int = 60,
-    db: Session = Depends(get_db),
-    current_user_id=Depends(get_current_user),
-):
-    """The saved attendance sheets of one Sangha, newest first."""
-    _, sangha = _attendance_admin(db, current_user_id, sangha_id)
-    sessions = (
-        db.query(AttendanceSession)
-        .filter(AttendanceSession.sangha_id == sangha.id)
-        .order_by(AttendanceSession.meeting_date.desc())
-        .limit(max(1, min(limit, 200)))
-        .all()
-    )
-    return [
-        {
-            "id": s.id, "date": s.meeting_date.isoformat(),
-            "takenAt": s.created_at.isoformat(),
-            "updatedAt": s.updated_at.isoformat() if s.updated_at else None,
-            **_attendance_totals(s.records),
-        }
-        for s in sessions
-    ]
-
-
-def _owned_session(db: Session, current_user_id, session_id: int, lock: bool = False):
-    admin = _load_user(db, current_user_id)
-    if admin.role != "admin":
-        raise HTTPException(status_code=403, detail="Only a Sangha admin can take attendance.")
-    q = db.query(AttendanceSession).filter(AttendanceSession.id == session_id)
-    if lock:
-        q = q.with_for_update()
-    session = q.first()
-    sangha = (
-        db.query(Sanghas).filter(Sanghas.id == session.sangha_id, Sanghas.admin_id == admin.id).first()
-        if session else None
-    )
-    if not session or not sangha:        # same answer for "does not exist" and "not yours"
-        raise HTTPException(status_code=404, detail="Attendance sheet not found.")
-    return admin, session, sangha
-
-
-@app.get("/attendance/sessions/{session_id}")
-def attendance_detail(
-    session_id: int,
-    db: Session = Depends(get_db),
-    current_user_id=Depends(get_current_user),
-):
-    _, session, sangha = _owned_session(db, current_user_id, session_id)
-    return _attendance_session_payload(db, session, sangha)
-
-
-@app.put("/attendance/sessions/{session_id}")
-def attendance_update(
-    session_id: int,
-    payload: AttendanceUpdate,
-    db: Session = Depends(get_db),
-    current_user_id=Depends(get_current_user),
-):
-    """Change a saved sheet (e.g. someone arrived late). Absent -> present removes the fine;
-    present -> absent adds it. Only members whose status actually changed are notified."""
-    admin, session, sangha = _owned_session(db, current_user_id, session_id, lock=True)
-
-    saved = {r.member_id: r for r in session.records}
-    attendees = {u.id: u for u in _sangha_attendees(db, sangha.id)}
-    fine = _d(session.fine_per_head)
-
-    seen: set[int] = set()
-    changed: list[tuple[int, bool]] = []
-    for m in payload.records:
-        if m.member_id in seen:
-            raise HTTPException(status_code=422, detail="A member appears more than once.")
-        seen.add(m.member_id)
-        rec = saved.get(m.member_id)
-        if rec is None:
-            if m.member_id not in attendees:
-                raise HTTPException(status_code=422, detail="One of the people marked is not a member of this Sangha.")
-            db.add(AttendanceRecord(                      # joined after the sheet was taken
-                session_id=session.id, member_id=m.member_id, present=m.present,
-                fine_amount=ZERO if m.present else fine,
-            ))
-            changed.append((m.member_id, m.present))
-        elif rec.present != m.present:
-            rec.present = m.present
-            rec.fine_amount = ZERO if m.present else fine
-            changed.append((m.member_id, m.present))
-
-    for member_id, present in changed:
-        if present:
-            _notify_user(
-                db, admin.id, member_id, "Attendance updated",
-                f"Your attendance in {sangha.name} on {session.meeting_date:%d %b %Y} was updated to present. "
-                "Your penalty has been removed.",
-                sangha.id,
-                preference_category="attendance_notifications",
-            )
-        else:
-            _notify_user(
-                db, admin.id, member_id, "You were marked absent",
-                _absent_message(sangha, session.meeting_date, fine), sangha.id,
-                preference_category="attendance_notifications",
-            )
-
-    if changed:
-        session.updated_by = admin.id
-        session.updated_at = datetime.utcnow()
-    db.commit()
-    db.refresh(session)
-    return {
-        "message": "Attendance updated." if changed else "No changes to save.",
-        "changed": len(changed),
-        "session": _attendance_session_payload(db, session, sangha),
-    }
-
-
-Base.metadata.create_all(bind=engine)

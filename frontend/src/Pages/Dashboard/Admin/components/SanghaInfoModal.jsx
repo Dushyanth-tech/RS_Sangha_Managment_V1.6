@@ -9,12 +9,11 @@
  *       GET /admin/sanghas/{id}/members/{memberId}/photo   (image blob)
  */
 
-import React, { useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Banknote,
   Building2,
   CalendarDays,
-  HandCoins,
   MapPin,
   Phone,
   UserRound,
@@ -143,23 +142,6 @@ function MemberRow({ sanghaId, member }) {
         </span>
       </div>
 
-      <div className="si-member__field">
-        <span className="si-member__label">
-          <HandCoins size={13} /> Received from Sangha
-        </span>
-        <span>
-          <strong>{formatINR(member.receivedFromSangha)}</strong>
-          {member.loansTaken > 0 && (
-            <span className="si-muted">
-              {" "}
-              · {member.loansTaken} loan{member.loansTaken === 1 ? "" : "s"}
-            </span>
-          )}
-        </span>
-        {member.outstanding > 0 && (
-          <span className="si-due">Still to repay {formatINR(member.outstanding)}</span>
-        )}
-      </div>
     </li>
   );
 }
@@ -175,8 +157,6 @@ export default function SanghaInfoModal({ sangha, onClose }) {
 
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
-    setError("");
 
     api
       .get(`/admin/sanghas/${sangha.id}/details`)
@@ -281,12 +261,6 @@ export default function SanghaInfoModal({ sangha, onClose }) {
                   label="Members"
                   value={`${info.membersCount} / ${info.capacity}`}
                   hint={`${Math.max(info.capacity - info.membersCount, 0)} seats available`}
-                />
-                <InfoItem
-                  icon={HandCoins}
-                  label="Given to members"
-                  value={formatINR(details.totals.receivedFromSangha)}
-                  hint={`${formatINR(details.totals.outstanding)} still to be repaid`}
                 />
                 <InfoItem
                   icon={UserRound}

@@ -12,6 +12,7 @@
   min-height: 100%;
   box-sizing: border-box;
   padding: 28px 30px 40px;
+  --dashboard-heading-top-inset: 28px;
 
   background:
     radial-gradient(
@@ -30,7 +31,25 @@
    ========================================================= */
 
 .ao-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
   margin-bottom: 24px;
+}
+
+.ao-header__content {
+  min-width: 0;
+}
+
+.ao-report-button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+html[data-theme="dark"] .ao-report-button,
+html[data-theme="dark"] .ao-report-button * {
+  color: #fff !important;
 }
 
 .ao-header__eyebrow {
@@ -837,7 +856,7 @@
 
 /* =========================================================
    FEATURE SECTIONS
-   Savings / Loans / Approvals
+   Savings accounts
    ========================================================= */
 
 .ao-feature-section {
@@ -907,26 +926,6 @@
   background: #eef0ff;
   color: #4f46a5;
 }
-
-.ao-feature-grid {
-  display: grid;
-
-  grid-template-columns:
-    repeat(4, minmax(0, 1fr));
-
-  gap: 15px;
-}
-
-
-/* =========================================================
-   SAVINGS FEATURE GRID
-   The Savings section uses the same ao-feature-grid
-   ========================================================= */
-
-.ao-feature-section .ao-feature-grid .ao-summary-card {
-  min-height: 104px;
-}
-
 
 /* =========================================================
    FEATURE EMPTY / INFORMATION AREA
@@ -1129,11 +1128,6 @@
       repeat(2, minmax(0, 1fr));
   }
 
-  .ao-feature-grid {
-    grid-template-columns:
-      repeat(2, minmax(0, 1fr));
-  }
-
   .ao-grid {
     grid-template-columns:
       minmax(0, 1fr)
@@ -1149,6 +1143,7 @@
 @media (max-width: 950px) {
   .ao-page {
     padding: 24px;
+    --dashboard-heading-top-inset: 24px;
   }
 
   .ao-grid {
@@ -1173,6 +1168,7 @@
 @media (max-width: 760px) {
   .ao-page {
     padding: 20px;
+    --dashboard-heading-top-inset: 20px;
   }
 
   .ao-chart-card__header {
@@ -1214,9 +1210,13 @@
 @media (max-width: 560px) {
   .ao-page {
     padding: 16px;
+    --dashboard-heading-top-inset: 16px;
   }
 
   .ao-header {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 12px;
     margin-bottom: 19px;
   }
 
@@ -1272,12 +1272,6 @@
     gap: 12px;
   }
 
-  .ao-feature-grid {
-    grid-template-columns: 1fr;
-
-    gap: 12px;
-  }
-
   .ao-feature-section__header {
     gap: 14px;
   }
@@ -1316,6 +1310,7 @@
 @media (max-width: 380px) {
   .ao-page {
     padding: 12px;
+    --dashboard-heading-top-inset: 12px;
   }
 
   .ao-header__title {
@@ -1353,50 +1348,6 @@
   .ao-skeleton::after {
     animation: none;
   }
-}
-
-/* =========================================================
-   MONEY FLOW CHART, SANGHA FILTER, SAVINGS BREAKDOWN
-   (append to the end of Overview.css)
-   ========================================================= */
-
-.ao-chart-card__sub {
-  margin: 4px 0 0;
-  color: #6b7186;
-  font-size: 13px;
-}
-
-.ao-chart-note {
-  margin: 12px 0 0;
-  color: #6b7186;
-  font-size: 12.5px;
-  line-height: 1.5;
-}
-
-.ao-filter {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin: 0 0 14px;
-  color: #4a5068;
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.ao-select {
-  padding: 8px 12px;
-  border: 1px solid #dcdff0;
-  border-radius: 10px;
-  background: #fff;
-  color: #252a3a;
-  font: inherit;
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.ao-select:focus-visible {
-  outline: 2px solid #4f46a5;
-  outline-offset: 2px;
 }
 
 .ao-balance-list {

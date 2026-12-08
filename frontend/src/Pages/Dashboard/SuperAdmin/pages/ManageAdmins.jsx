@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import api from "../../../../api/axiosInstance"; // ⚠️ verify this matches this file's actual depth
 import DataTable from "../../../../Common_Component/DataTable";
 import AddAdminModal from "../Modal/AddAdminModal/AddAdminModal";
@@ -10,9 +10,8 @@ export default function ManageAdmins() {
   const [showAddModal, setShowAddModal] = useState(false);
   const [removeTarget, setRemoveTarget] = useState(null);
 
-  const fetchAdmins = async () => {
+  const fetchAdmins = useCallback(async () => {
     try {
-      setFetching(true);
       const res = await api.get(`/admins`);
       setAdmins(res.data);
     } catch (error) {
@@ -20,11 +19,11 @@ export default function ManageAdmins() {
     } finally {
       setFetching(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    fetchAdmins();
-  }, []);
+    void Promise.resolve().then(fetchAdmins);
+  }, [fetchAdmins]);
 
   const handleOpenAddModal = () => setShowAddModal(true);
   const handleCloseAddModal = () => setShowAddModal(false);

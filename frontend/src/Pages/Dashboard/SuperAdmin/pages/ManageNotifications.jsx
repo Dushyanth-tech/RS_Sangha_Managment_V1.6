@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import api from "../../../../api/axiosInstance"; // ⚠️ verify this matches this file's actual depth
 import {Bell, Send, FilePenLine } from "lucide-react"
 import "./ManageNotifications.css";
@@ -44,10 +44,8 @@ export default function ManageNotifications() {
   const [selectedNotifications, setSelectedNotifications] = useState([]);
   const [clearing, setClearing] = useState(false);
 
-  const fetchNotifications = async () => {
+  const fetchNotifications = useCallback(async () => {
     try {
-      setFetching(true);
-      setFetchError("");
       const res = await api.get(`/notifications`);
       setNotifications(res.data);
     } catch (error) {
@@ -56,11 +54,10 @@ export default function ManageNotifications() {
     } finally {
       setFetching(false);
     }
-  };
+  }, []);
 
-  const fetchSanghas = async () => {
+  const fetchSanghas = useCallback(async () => {
     try {
-      setSanghasLoading(true);
       const res = await api.get(`/sanghas`);
       setSanghas(res.data);
     } catch (error) {
@@ -68,12 +65,14 @@ export default function ManageNotifications() {
     } finally {
       setSanghasLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    fetchNotifications();
-    fetchSanghas();
-  }, []);
+    void Promise.resolve().then(() => {
+      fetchNotifications();
+      fetchSanghas();
+    });
+  }, [fetchNotifications, fetchSanghas]);
 
   const filteredNotifications = useMemo(() => {
     return notifications.filter((notification) => {

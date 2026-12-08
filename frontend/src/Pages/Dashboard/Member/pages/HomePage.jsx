@@ -1,10 +1,7 @@
-import React, { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   Building2,
-  Gauge,
   Landmark,
-  Banknote,
-  HandCoins,
   MapPin,
   Users,
   UserCog,
@@ -12,8 +9,6 @@ import {
 
 import api from "../../../../api/axiosInstance";
 import MembersModal from "../Modal/MembersModal";
-import ScoreBreakdownModal from "../Modal/ScoreBreakdownModal";
-import MemberBankBalanceHistory from "./MemberBankBalanceHistory";
 import "./HomePage.css";
 
 const MAX_MEMBERS = 20;
@@ -28,7 +23,7 @@ const greeting = () => {
 
 const rupees = (value) => `₹${Number(value || 0).toLocaleString("en-IN")}`;
 
-export default function HomePage({ user = {}, onNavigate }) {
+export default function HomePage({ user = {} }) {
   const [sangha, setSangha] = useState(null);
   const [members, setMembers] = useState([]);
   const [summary, setSummary] = useState(null);
@@ -38,26 +33,7 @@ export default function HomePage({ user = {}, onNavigate }) {
 
   const [showMembers, setShowMembers] = useState(false);
 
-  // RS-Sangha internal score: { state: "loading" | "ready" | "error", data }
-  const [score, setScore] = useState({ state: "loading", data: null });
-  const [showBreakdown, setShowBreakdown] = useState(false);
-
-  const loadScore = useCallback(async () => {
-    setScore({ state: "loading", data: null });
-    try {
-      // No member id is sent: the backend uses the logged-in member from the JWT.
-      const response = await api.get("/me/credit-score");
-      setScore({ state: "ready", data: response.data });
-    } catch (err) {
-      console.error("RS-Sangha score failed:", err);
-      setScore({ state: "error", data: null });
-    }
-  }, []);
-
   const load = useCallback(async () => {
-    setLoading(true);
-    setError("");
-
     const [sanghaRes, membersRes, summaryRes] = await Promise.allSettled([
       api.get("/member/my-sangha"),
       api.get("/member/my-sangha/members"),
@@ -86,12 +62,8 @@ export default function HomePage({ user = {}, onNavigate }) {
   }, []);
 
   useEffect(() => {
-    load();
+    void Promise.resolve().then(load);
   }, [load]);
-
-  useEffect(() => {
-    loadScore();
-  }, [loadScore]);
 
   const firstName = (user.fullname || "Member").split(" ")[0];
 
@@ -102,23 +74,6 @@ export default function HomePage({ user = {}, onNavigate }) {
     [sangha?.city, sangha?.state].filter(Boolean).join(", ") || "N/A";
 
   const savings = summary?.savings ?? null;
-  const debt = Number(summary?.outstandingDebt ?? 0);
-
-  // RS-Sangha score values used by the card (all come from the backend)
-  const scoreData = score.state === "ready" ? score.data : null;
-  const hasScore = scoreData?.score != null;
-  const scorePercent = hasScore
-    ? Math.max(
-        0,
-        Math.min(
-          100,
-          ((scoreData.score - scoreData.min_score) /
-            (scoreData.max_score - scoreData.min_score)) *
-            100
-        )
-      )
-    : 0;
-
   const previewMembers = members.slice(0, HOME_MEMBER_PREVIEW);
 
   return (
@@ -134,14 +89,6 @@ export default function HomePage({ user = {}, onNavigate }) {
           </p>
         </div>
 
-        <button
-          type="button"
-          className="hp-loan-btn"
-          onClick={() => onNavigate?.("savings", { openRequest: true })}
-        >
-          <HandCoins size={18} />
-          Request emergency money from your Sangha Savings Account.
-        </button>
       </section>
 
       {error && (
@@ -171,71 +118,6 @@ export default function HomePage({ user = {}, onNavigate }) {
           </div>
         </article>
 
-        {/* RS-Sangha internal score (same card, same position) */}
-        <article className="hp-card">
-          <div className="hp-card__head">
-            <span className="hp-card__icon">
-              <Gauge size={18} />
-            </span>
-            <span
-              className="hp-card__label"
-              title="RS-Sangha internal score. This is not an official CIBIL score."
-            >
-              RS-Sangha Score
-            </span>
-          </div>
-          {score.state === "loading" ? (
-            <div className="hp-card__value hp-card__value--muted">Calculating...</div>
-          ) : score.state === "error" ? (
-            <>
-              <div className="hp-card__value hp-card__value--muted">Unable to load</div>
-              <button type="button" className="hp-score__retry" onClick={loadScore}>
-                Retry
-              </button>
-            </>
-          ) : hasScore ? (
-            <>
-              <div className="hp-card__value">
-                {scoreData.score} / {scoreData.max_score}
-              </div>
-              <div className="hp-card__sub">
-                {scoreData.status === "sufficient" ? scoreData.category : "Provisional score"}
-              </div>
-              <div
-                className="hp-score__bar"
-                role="progressbar"
-                aria-label="RS-Sangha score"
-                aria-valuemin={scoreData.min_score}
-                aria-valuemax={scoreData.max_score}
-                aria-valuenow={scoreData.score}
-              >
-                <span style={{ width: `${scorePercent}%` }} />
-              </div>
-              <button
-                type="button"
-                className="hp-score__retry"
-                onClick={() => setShowBreakdown(true)}
-              >
-                View breakdown
-              </button>
-            </>
-          ) : (
-            <>
-              <div className="hp-card__value hp-card__value--muted">Insufficient Data</div>
-              {scoreData?.missing?.[0] && (
-                <div className="hp-card__sub">{scoreData.missing[0]}</div>
-              )}
-              <button
-                type="button"
-                className="hp-score__retry"
-                onClick={() => setShowBreakdown(true)}
-              >
-                View breakdown
-              </button>
-            </>
-          )}
-        </article>
-
         {/* Sangha savings */}
         <article className="hp-card">
           <div className="hp-card__head">
@@ -261,29 +143,7 @@ export default function HomePage({ user = {}, onNavigate }) {
           )}
         </article>
 
-        {/* Debt */}
-        <article className="hp-card">
-          <div className="hp-card__head">
-            <span className="hp-card__icon">
-              <Banknote size={18} />
-            </span>
-            <span className="hp-card__label">Debt</span>
-          </div>
-          <div className="hp-card__value">{loading ? "…" : rupees(debt)}</div>
-          <div className="hp-card__sub">
-            {!loading && debt === 0 ? "No Active Loan" : "Outstanding Debt"}
-          </div>
-          {!loading && debt > 0 && (
-            <div className="hp-card__interest">
-              {Number(summary?.interestDue) > 0
-                ? `+ ${rupees(summary.interestDue)} interest (${summary.interestRate}%) due`
-                : `Interest (${summary?.interestRate ?? 2}%) paid this month`}
-            </div>
-          )}
-        </article>
       </section>
-
-      <MemberBankBalanceHistory />
 
       {/* ================= SECTION 3: MY SANGHA ================= */}
       <section className="hp-sangha">
@@ -368,10 +228,6 @@ export default function HomePage({ user = {}, onNavigate }) {
           </>
         )}
       </section>
-
-      {showBreakdown && scoreData && (
-        <ScoreBreakdownModal data={scoreData} onClose={() => setShowBreakdown(false)} />
-      )}
 
       {showMembers && (
         <MembersModal

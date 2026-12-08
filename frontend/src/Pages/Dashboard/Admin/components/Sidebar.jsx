@@ -1,15 +1,12 @@
-import React from "react";
 import {
   House,
-  ShieldCheck,
   Users,
   Building2,
   Mail,
-  ClipboardList,
   Bell,
   PiggyBank,
-  CalendarCheck,
   Settings,
+  LifeBuoy,
 } from "lucide-react";
 
 const NAV_ITEMS = [
@@ -17,10 +14,10 @@ const NAV_ITEMS = [
   { key: "sanghas", label: "My Sanghas", icon: Building2 },
   { key: "members", label: "Manage Members", icon: Users },
   { key: "SavingsAccount", label: "Sanghas Savings Account", icon: PiggyBank },
-  { key: "attendance", label: "Member Attendance", icon: CalendarCheck },
   { key: "notifications", label: "Manage Notifications", icon: Bell },
   { key: "admin-requests", label: "Make Admin", icon: Mail },
   { key: "settings", label: "Settings", icon: Settings },
+  { key: "help", label: "Help & Support", icon: LifeBuoy },
 ];
 
 export default function Sidebar({ activePage, onNavigate, collapsed, drawerOpen = false }) {

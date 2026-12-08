@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import api from "../../../../api/axiosInstance"; // ⚠️ verify this matches this file's actual depth
 
 export default function EditSanghaModal({ sangha, onClose, onChanged }) {
@@ -45,9 +45,8 @@ export default function EditSanghaModal({ sangha, onClose, onChanged }) {
   const [addingId, setAddingId] = useState(null);
   const addDebounceRef = useRef(null);
 
-  const fetchAddResults = async (q) => {
+  const fetchAddResults = useCallback(async (q) => {
     try {
-      setAddLoading(true);
       const res = await api.get(`/users/search`, {
         params: { q, role: "member" },
       });
@@ -57,25 +56,21 @@ export default function EditSanghaModal({ sangha, onClose, onChanged }) {
     } finally {
       setAddLoading(false);
     }
-  };
-
-  useEffect(() => {
-    if (tab !== "add") return;
-    fetchAddResults("");
-  }, [tab]);
+  }, []);
 
   useEffect(() => {
     if (tab !== "add") return;
     if (addDebounceRef.current) clearTimeout(addDebounceRef.current);
     addDebounceRef.current = setTimeout(() => fetchAddResults(addQuery), 350);
     return () => clearTimeout(addDebounceRef.current);
-  }, [addQuery, tab]);
+  }, [addQuery, tab, fetchAddResults]);
 
   const handleAddMember = async (member) => {
     try {
       setAddingId(member.id);
       await api.post(`/sanghas/${sangha.id}/members`, { member_id: member.id });
       onChanged();
+      setAddLoading(true);
       fetchAddResults(addQuery);
     } catch (err) {
       console.error("Error adding member:", err);
@@ -105,13 +100,11 @@ export default function EditSanghaModal({ sangha, onClose, onChanged }) {
   const [removeLoading, setRemoveLoading] = useState(false);
   const [removingId, setRemovingId] = useState(null);
   const [removedIds, setRemovedIds] = useState(new Set());
-  const removeDebounceRef = useRef(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
-  const fetchCurrentMembers = async (q) => {
+  const fetchCurrentMembers = useCallback(async (q) => {
     try {
-      setRemoveLoading(true);
       const res = await api.get(`/sanghas/${sangha.id}/members`, {
         params: { q },
       });
@@ -121,12 +114,12 @@ export default function EditSanghaModal({ sangha, onClose, onChanged }) {
     } finally {
       setRemoveLoading(false);
     }
-  };
+  }, [sangha.id, setCurrentMembers, setRemoveLoading]);
 
   useEffect(() => {
     if (tab !== "remove") return;
-    fetchCurrentMembers("");
-  }, [tab]);
+    void Promise.resolve().then(() => fetchCurrentMembers(""));
+  }, [tab, fetchCurrentMembers]);
 
   const handleRemoveMember = async (member) => {
     try {
@@ -153,7 +146,11 @@ export default function EditSanghaModal({ sangha, onClose, onChanged }) {
           {["details", "add", "remove"].map((t) => (
             <button
               key={t}
-              onClick={() => setTab(t)}
+              onClick={() => {
+                if (t === "add") setAddLoading(true);
+                if (t === "remove") setRemoveLoading(true);
+                setTab(t);
+              }}
               className={tab === t ? "sa-btn-primary" : "sa-btn-outline"}
               style={{ fontSize: "0.85rem" }}
             >
@@ -195,7 +192,10 @@ export default function EditSanghaModal({ sangha, onClose, onChanged }) {
                 className="sa-input"
                 placeholder="Search members to add..."
                 value={addQuery}
-                onChange={(e) => setAddQuery(e.target.value)}
+                onChange={(e) => {
+                  setAddLoading(true);
+                  setAddQuery(e.target.value);
+                }}
                 autoFocus
               />
               <div className="sa-table-wrapper" style={{ marginTop: "1rem" }}>

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import api from "../../../../api/axiosInstance"; // ⚠️ verify this matches this file's actual depth
 import DataTable from "../../../../Common_Component/DataTable";
 import RequestAdminModal from "../components/RequestAdminModal";
@@ -14,9 +14,8 @@ export default function AdminRequests() {
   const [fetching, setFetching] = useState(true);
   const [showModal, setShowModal] = useState(false);
 
-  const fetchRequests = async () => {
+  const fetchRequests = useCallback(async () => {
     try {
-      setFetching(true);
       const res = await api.get(`/admin-requests`);
       setRequests(res.data);
     } catch (error) {
@@ -24,14 +23,15 @@ export default function AdminRequests() {
     } finally {
       setFetching(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    fetchRequests();
-  }, []);
+    void Promise.resolve().then(fetchRequests);
+  }, [fetchRequests]);
 
   const handleSubmitted = async () => {
     setShowModal(false);
+    setFetching(true);
     await fetchRequests();
   };
 

@@ -81,7 +81,6 @@
     serif;
 }
 
-
 /* ============================================================
    GLOBAL
    ============================================================ */
@@ -90,7 +89,7 @@
   box-sizing: border-box;
 }
 
-*:focus-visible {
+*:focus-visible:not(.tb__search-input):not(.tb__search-category) {
   outline: 2px solid var(--pink-600);
   outline-offset: 2px;
 }
@@ -106,12 +105,14 @@ body {
   color: var(--ink);
 }
 
-
 /* ============================================================
    MAIN SHELL
    ============================================================ */
 
 .sa-shell {
+  --dashboard-sidebar-expanded-width: 260px;
+  --dashboard-sidebar-collapsed-width: 84px;
+
   display: flex;
   min-height: 100vh;
   background: var(--blush-50);
@@ -119,14 +120,13 @@ body {
   color: var(--ink);
 }
 
-
 /* ============================================================
    SIDEBAR
    ============================================================ */
 
 .sa-sidebar {
-  width: 260px;
-  min-width: 260px;
+  width: var(--dashboard-sidebar-expanded-width);
+  min-width: var(--dashboard-sidebar-expanded-width);
 
   position: sticky;
   top: 0;
@@ -155,18 +155,16 @@ body {
     box-shadow 0.2s ease;
 }
 
-
 /* ============================================================
    COLLAPSED SIDEBAR
    ============================================================ */
 
 .sa-sidebar--collapsed {
-  width: 84px;
-  min-width: 84px;
+  width: var(--dashboard-sidebar-collapsed-width);
+  min-width: var(--dashboard-sidebar-collapsed-width);
 
   padding: 22px 10px;
 }
-
 
 /* ============================================================
    SIDEBAR BRAND
@@ -184,7 +182,6 @@ body {
 
   margin-bottom: 18px;
 }
-
 
 /* ============================================================
    RS LOGO
@@ -214,7 +211,6 @@ body {
     0 4px 10px rgba(198, 146, 62, 0.18);
 }
 
-
 /* ============================================================
    BRAND TEXT
    ============================================================ */
@@ -231,7 +227,6 @@ body {
   color: var(--pink-900);
 }
 
-
 /* ============================================================
    SIDEBAR NAVIGATION
    ============================================================ */
@@ -245,7 +240,6 @@ body {
 
   flex: 1;
 }
-
 
 /* ============================================================
    NAVIGATION LINK
@@ -278,15 +272,10 @@ body {
     0;
 
   font-family: inherit;
-
   font-size: 13.5px;
-
   font-weight: 600;
-
   text-align: left;
-
   white-space: nowrap;
-
   cursor: pointer;
 
   transition:
@@ -295,7 +284,6 @@ body {
     border-color 0.15s ease,
     transform 0.15s ease;
 }
-
 
 /* ============================================================
    NAVIGATION HOVER
@@ -306,7 +294,6 @@ body {
 
   color: var(--pink-700);
 }
-
 
 /* ============================================================
    ACTIVE NAVIGATION
@@ -321,7 +308,6 @@ body {
 
   font-weight: 700;
 }
-
 
 /* ============================================================
    NAVIGATION ICON
@@ -345,20 +331,17 @@ body {
     transform 0.15s ease;
 }
 
-
 /* Active icon */
 
 .sa-sidebar__link--active .sa-sidebar__icon {
   color: var(--pink-700);
 }
 
-
 /* Hover icon */
 
 .sa-sidebar__link:hover .sa-sidebar__icon {
   color: var(--pink-600);
 }
-
 
 /* ============================================================
    SIDEBAR FOOTER
@@ -369,7 +352,6 @@ body {
 
   border-top: 1px solid var(--line-light);
 }
-
 
 /* ============================================================
    ROLE BADGE
@@ -399,275 +381,37 @@ body {
   text-transform: uppercase;
 }
 
-
-/* ============================================================
-   TOPBAR
-   ============================================================ */
-
-.sa-topbar {
-  height: 72px;
-
-  background: rgba(255, 255, 255, 0.96);
-
-  border-bottom: 1px solid var(--line);
-
-  display: flex;
-
-  align-items: center;
-
-  justify-content: space-between;
-
-  padding: 0 28px;
-
-  position: sticky;
-
-  top: 0;
-
-  z-index: 5;
-
-  backdrop-filter: blur(10px);
-}
-
-
-/* ============================================================
-   TOPBAR LEFT
-   ============================================================ */
-
-.sa-topbar__left {
-  display: flex;
-
-  align-items: center;
-
-  gap: 16px;
-
-  min-width: 0;
-}
-
-
 /* ============================================================
    MENU BUTTON
    ============================================================ */
-
-.sa-topbar__menu-btn {
-  width: 40px;
-  height: 40px;
-
-  border: 1px solid var(--line);
-
-  border-radius: var(--radius-md);
-
-  background: var(--blush-100);
-
-  color: var(--pink-700);
-
-  font-size: 17px;
-
-  display: flex;
-
-  align-items: center;
-
-  justify-content: center;
-
-  cursor: pointer;
-
-  transition:
-    background 0.15s ease,
-    border-color 0.15s ease,
-    transform 0.15s ease;
-}
-
-.sa-topbar__menu-btn:hover {
-  background: #e7e9ff;
-
-  border-color: #d9dcfa;
-
-  transform: translateY(-1px);
-}
-
-
-/* ============================================================
-   TOPBAR TITLE
-   ============================================================ */
-
-.sa-topbar__title {
-  font-family: var(--font-display);
-
-  font-weight: 700;
-
-  font-size: 23px;
-
-  margin: 0;
-
-  color: var(--pink-900);
-
-  white-space: nowrap;
-}
-
-
-/* ============================================================
-   TOPBAR RIGHT
-   ============================================================ */
-
-.sa-topbar__right {
-  display: flex;
-
-  align-items: center;
-
-  gap: 16px;
-}
-
 
 /* ============================================================
    SEARCH
    ============================================================ */
 
-.sa-topbar__search {
-  width: 300px;
-
-  height: 42px;
-
-  padding: 0 15px;
-
-  border-radius: var(--radius-md);
-
-  border: 1px solid var(--line);
-
-  background: #fafafd;
-
-  font-family: inherit;
-
-  font-size: 13px;
-
-  color: var(--ink);
-
-  outline: none;
-
-  transition:
-    border-color 0.15s ease,
-    background 0.15s ease,
-    box-shadow 0.15s ease;
-}
-
-.sa-topbar__search::placeholder {
-  color: #9a9dac;
-}
-
-.sa-topbar__search:hover {
-  border-color: #d5d7e2;
-}
-
-.sa-topbar__search:focus {
-  border-color: var(--pink-500);
-
-  background: #ffffff;
-
-  box-shadow:
-    0 0 0 3px rgba(79, 70, 165, 0.08);
-}
-
-
 /* ============================================================
    PROFILE
    ============================================================ */
-
-.sa-topbar__profile {
-  display: flex;
-
-  align-items: center;
-
-  gap: 10px;
-}
-
 
 /* ============================================================
    AVATAR
    ============================================================ */
 
-.sa-topbar__avatar {
-  width: 40px;
-  height: 40px;
-
-  border-radius: 50%;
-
-  background: var(--blush-100);
-
-  color: var(--pink-700);
-
-  font-weight: 700;
-
-  display: flex;
-
-  align-items: center;
-
-  justify-content: center;
-
-  border: 1px solid #e0e2fa;
-}
-
-
 /* ============================================================
    USER NAME
    ============================================================ */
 
-.sa-topbar__name {
-  font-weight: 600;
-
-  font-size: 13.5px;
-
-  color: var(--ink);
-
-  white-space: nowrap;
-}
-
-
 /* ============================================================
    LOGOUT
    ============================================================ */
-
-.sa-topbar__logout {
-  height: 40px;
-
-  padding: 0 17px;
-
-  border: 1px solid var(--line);
-
-  border-radius: var(--radius-md);
-
-  background: #ffffff;
-
-  color: var(--ink);
-
-  font-family: inherit;
-
-  font-weight: 600;
-
-  font-size: 13px;
-
-  cursor: pointer;
-
-  transition:
-    border-color 0.15s ease,
-    background 0.15s ease,
-    color 0.15s ease,
-    transform 0.15s ease;
-}
-
-.sa-topbar__logout:hover {
-  border-color: #e1b6bb;
-
-  background: #fff7f7;
-
-  color: var(--error);
-
-  transform: translateY(-1px);
-}
-
 
 /* ============================================================
    MAIN CONTENT
    ============================================================ */
 
 .sa-shell__main {
+  --dashboard-sidebar-width: var(--dashboard-sidebar-expanded-width);
+
   flex: 1;
 
   min-width: 0;
@@ -679,6 +423,9 @@ body {
   background: var(--blush-50);
 }
 
+.sa-sidebar--collapsed ~ .sa-shell__main {
+  --dashboard-sidebar-width: var(--dashboard-sidebar-collapsed-width);
+}
 
 /* ============================================================
    CONTENT WRAPPER
@@ -688,13 +435,13 @@ body {
   flex: 1;
 }
 
-
 /* ============================================================
    PAGE
    ============================================================ */
 
 .sa-page {
   padding: 30px;
+  --dashboard-heading-top-inset: 30px;
 
   display: flex;
 
@@ -709,7 +456,6 @@ body {
   margin: 0 auto;
 }
 
-
 /* ============================================================
    STATISTICS GRID
    ============================================================ */
@@ -723,7 +469,6 @@ body {
   gap: 16px;
 }
 
-
 /* ============================================================
    RESPONSIVE STATISTICS
    ============================================================ */
@@ -734,13 +479,6 @@ body {
       repeat(2, minmax(0, 1fr));
   }
 }
-
-@media (max-width: 600px) {
-  .sa-stats-grid {
-    grid-template-columns: 1fr;
-  }
-}
-
 
 /* ============================================================
    SECTION
@@ -753,7 +491,6 @@ body {
 
   gap: 14px;
 }
-
 
 /* ============================================================
    SECTION HEADER
@@ -768,7 +505,6 @@ body {
 
   gap: 16px;
 }
-
 
 /* ============================================================
    SECTION TITLE
@@ -785,7 +521,6 @@ body {
 
   color: var(--pink-900);
 }
-
 
 /* ============================================================
    STAT CARD
@@ -822,7 +557,6 @@ body {
   border-color: #dfe1ec;
 }
 
-
 /* ============================================================
    STAT CARD ICON
    ============================================================ */
@@ -850,7 +584,6 @@ body {
   border: 1px solid #f1dfbe;
 }
 
-
 /* ============================================================
    STAT CARD BODY
    ============================================================ */
@@ -865,7 +598,6 @@ body {
   min-width: 0;
 }
 
-
 /* ============================================================
    STAT LABEL
    ============================================================ */
@@ -875,7 +607,6 @@ body {
 
   color: var(--muted);
 }
-
 
 /* ============================================================
    STAT VALUE
@@ -890,7 +621,6 @@ body {
 
   color: var(--pink-900);
 }
-
 
 /* ============================================================
    STAT TREND
@@ -909,7 +639,6 @@ body {
 .sa-stat-card__trend--down {
   color: var(--error);
 }
-
 
 /* ============================================================
    BUTTONS
@@ -970,7 +699,6 @@ body {
   box-shadow: none;
 }
 
-
 /* ============================================================
    OUTLINE BUTTON
    ============================================================ */
@@ -1016,13 +744,12 @@ body {
   cursor: not-allowed;
 }
 
-
 /* ============================================================
    TABLE WRAPPER
    ============================================================ */
 
 .sa-table-wrapper {
-  background: #ffffff;
+  background: var(--bg-card, #ffffff);
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   overflow-x: auto;
@@ -1038,7 +765,6 @@ body {
   border-collapse: collapse;
   font-size: 13px;
 }
-
 
 /* ============================================================
    TABLE HEADER
@@ -1077,7 +803,6 @@ body {
   white-space: nowrap;
 }
 
-
 /* ============================================================
    TABLE BODY
    ============================================================ */
@@ -1086,9 +811,8 @@ body {
   padding: 14px 18px;
   border-bottom: 1px solid var(--line-light);
   color: var(--ink);
-  background: #ffffff;
+  background: var(--bg-card, #ffffff);
 }
-
 
 /* ============================================================
    LAST TABLE ROW
@@ -1097,7 +821,6 @@ body {
 .sa-table tbody tr:last-child td {
   border-bottom: none;
 }
-
 
 /* ============================================================
    TABLE ROW HOVER
@@ -1111,6 +834,24 @@ body {
   background: #fafaff;
 }
 
+[data-theme="dark"] .sa-table tbody tr:hover td {
+  background: #273244;
+}
+
+/* Dark theme: the header cells force a light background with !important, which left
+   their (light) text unreadable. Override with the dark surface. */
+[data-theme="dark"] .sa-table thead,
+[data-theme="dark"] .sa-table thead tr {
+  background: #111827;
+}
+
+[data-theme="dark"] .sa-table thead th,
+[data-theme="dark"] .sa-table thead tr th,
+[data-theme="dark"] .sa-table th {
+  background: #111827 !important;
+  color: #f9fafb !important;
+  border-bottom-color: #374151;
+}
 
 /* ============================================================
    SCROLLABLE TABLE
@@ -1124,7 +865,6 @@ body {
   overflow-x: auto;
 }
 
-
 /* ============================================================
    STICKY TABLE HEADER
    ============================================================ */
@@ -1136,7 +876,6 @@ body {
   background: #f5f5fa !important;
 }
 
-
 /* ============================================================
    TABLE ACTIONS
    ============================================================ */
@@ -1144,7 +883,6 @@ body {
 .sa-table__actions-col {
   white-space: nowrap;
 }
-
 
 /* ============================================================
    EMPTY TABLE
@@ -1159,7 +897,6 @@ body {
 
   background: #ffffff;
 }
-
 
 /* ============================================================
    BADGES
@@ -1183,7 +920,6 @@ body {
   white-space: nowrap;
 }
 
-
 /* ============================================================
    PENDING
    ============================================================ */
@@ -1195,7 +931,6 @@ body {
 
   border: 1px solid #f1dfb9;
 }
-
 
 /* ============================================================
    APPROVED
@@ -1209,7 +944,6 @@ body {
   border: 1px solid #ccebd9;
 }
 
-
 /* ============================================================
    REJECTED
    ============================================================ */
@@ -1221,7 +955,6 @@ body {
 
   border: 1px solid #f0d0d4;
 }
-
 
 /* ============================================================
    SCROLLBAR
@@ -1247,33 +980,20 @@ body {
   background: #b5b8c7;
 }
 
-
 /* ============================================================
    RESPONSIVE — TOPBAR
    ============================================================ */
-
-@media (max-width: 1100px) {
-  .sa-topbar__search {
-    width: 230px;
-  }
-
-  .sa-topbar__right {
-    gap: 12px;
-  }
-}
-
 
 /* ============================================================
    RESPONSIVE — TABLET
    ============================================================ */
 
 @media (max-width: 900px) {
-  .sa-topbar__search {
-    display: none;
-  }
+
 
   .sa-page {
     padding: 24px;
+    --dashboard-heading-top-inset: 24px;
   }
 
   .sa-sidebar {
@@ -1282,7 +1002,6 @@ body {
     min-width: 230px;
   }
 }
-
 
 /* ============================================================
    RESPONSIVE — MOBILE
@@ -1305,27 +1024,18 @@ body {
 
   .sa-page {
     padding: 18px;
+    --dashboard-heading-top-inset: 18px;
 
     gap: 22px;
   }
 
-  .sa-topbar {
-    height: 64px;
 
-    padding: 0 16px;
-  }
 
-  .sa-topbar__title {
-    font-size: 19px;
-  }
 
-  .sa-topbar__name {
-    display: none;
-  }
 
-  .sa-topbar__logout {
-    padding: 0 12px;
-  }
+
+
+
 
   .sa-section__header {
     align-items: flex-start;
@@ -1338,36 +1048,26 @@ body {
   }
 }
 
-
 /* ============================================================
    VERY SMALL MOBILE
    ============================================================ */
 
 @media (max-width: 420px) {
-  .sa-topbar__right {
-    gap: 8px;
-  }
 
-  .sa-topbar__avatar {
-    width: 36px;
-    height: 36px;
-  }
 
-  .sa-topbar__logout {
-    height: 36px;
 
-    font-size: 12px;
-  }
+
+
 
   .sa-page {
     padding: 14px;
+    --dashboard-heading-top-inset: 14px;
   }
 
   .sa-stat-card {
     padding: 16px;
   }
 }
-
 
 /* ============================================================
    COLLAPSED SIDEBAR BEHAVIOR
@@ -1379,14 +1079,12 @@ body {
   display: none;
 }
 
-
 .sa-sidebar--collapsed .sa-sidebar__brand {
   justify-content: center;
 
   padding-left: 0;
   padding-right: 0;
 }
-
 
 .sa-sidebar--collapsed .sa-sidebar__link {
   justify-content: center;
@@ -1397,13 +1095,11 @@ body {
   border-left-width: 2px;
 }
 
-
 .sa-sidebar--collapsed .sa-sidebar__footer {
   display: flex;
 
   justify-content: center;
 }
-
 
 /* ============================================================
    SMOOTH BUTTON / INTERACTION STATES
@@ -1413,7 +1109,6 @@ button,
 input {
   -webkit-tap-highlight-color: transparent;
 }
-
 
 /* ============================================================
    ACCESSIBILITY
@@ -1427,18 +1122,69 @@ input::selection {
   background: rgba(79, 70, 165, 0.15);
 }
 
+/* Keep the shared search header visible while dashboard content scrolls. */
+.sa-shell .tb {
+  position: sticky;
+  top: 0;
+  z-index: 21;
+}
+
+.sa-shell__content :is(
+  .sa-page > .sa-section__header,
+  .sa-page > .sa-section__title,
+  .ao-page > .ao-header,
+  .mn-page > .mn-page-header,
+  .fr > .fr-header,
+  .savings-page > .savings-header
+) {
+  position: sticky;
+  top: calc(
+    var(--dashboard-topbar-height, 76px)
+    + var(--dashboard-heading-top-inset, 0px)
+  );
+  z-index: 20;
+  isolation: isolate;
+}
+
+.sa-shell__content :is(
+  .sa-page > .sa-section__header,
+  .sa-page > .sa-section__title,
+  .ao-page > .ao-header,
+  .mn-page > .mn-page-header,
+  .fr > .fr-header,
+  .savings-page > .savings-header
+)::before {
+  position: absolute;
+  top: calc(0px - var(--dashboard-heading-top-inset, 0px));
+  left: 50%;
+  width: calc(100vw - var(--dashboard-sidebar-width, 260px));
+  height: calc(100% + var(--dashboard-heading-top-inset, 0px));
+  z-index: -1;
+  background-color: inherit;
+  content: "";
+  pointer-events: none;
+  transform: translateX(-50%);
+  transition: width 0.2s ease;
+}
+
+.sa-shell__content .sa-page > .sa-section__header,
+.sa-shell__content .sa-page > .sa-section__title,
+.sa-shell__content .mn-page > .mn-page-header,
+.sa-shell__content .fr > .fr-header {
+  background-color: var(--blush-50, #f8f8fc);
+}
+
+.sa-shell__content .ao-page > .ao-header,
+.sa-shell__content .savings-page > .savings-header {
+  background-color: inherit;
+}
+
 /* Mobile navigation drawer shared by the admin and superadmin shells. */
 @media (max-width: 900px) {
-  .sa-shell .tb {
-    position: sticky;
-    top: 0;
-    z-index: 21;
-  }
-
   .sa-shell__scrim {
     position: fixed;
     inset: 0;
-    z-index: 19;
+    z-index: 40;
     width: 100%;
     height: 100%;
     border: 0;
@@ -1448,7 +1194,8 @@ input::selection {
   .sa-sidebar {
     position: fixed;
     inset: 0 auto 0 0;
-    z-index: 20;
+    z-index: 41;
+    overscroll-behavior: contain;
     width: min(280px, calc(100vw - 48px));
     min-width: 0;
     height: 100dvh;
@@ -1490,7 +1237,27 @@ input::selection {
     display: block;
   }
 
-  .sa-shell__main {
+  .sa-shell .sa-shell__main {
+    --dashboard-sidebar-width: 0px;
     width: 100%;
+  }
+}
+
+/* Phones / small tablets: give narrow tables a sensible floor so they scroll
+   horizontally inside .sa-table-wrapper instead of wrapping into tall, broken cells. */
+@media (max-width: 767px) {
+  .sa-table {
+    min-width: 640px;
+  }
+
+  .sa-table thead th,
+  .sa-table tbody td {
+    padding: 12px 14px;
+  }
+
+  .sa-table tbody td {
+    min-width: 110px;
+    overflow-wrap: break-word;
+    word-break: normal;
   }
 }

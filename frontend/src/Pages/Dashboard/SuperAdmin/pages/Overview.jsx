@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import { useCallback, useState, useEffect } from "react";
 import api from "../../../../api/axiosInstance"
 import {
   Users,
@@ -7,36 +7,17 @@ import {
   UserRound,
   BadgeCheck,
   BadgeX,
+  FileSpreadsheet,
 } from "lucide-react";
 import StatsCard from "../../../../Common_Component/StatsCard";
-import DataTable from "../../../../Common_Component/DataTable";
+import ResolutionFeature from "../../../../Common_Component/ResolutionFeature";
+import SanghaReportModal from "../../../../Common_Component/SanghaReportModal";
+import SanghaInsights from "./SanghaInsights";
+import "./Overview.css";
 
 
-const recentActivity = [
-  {
-    id: 1,
-    actor: "Admin - Ramesh",
-    action: "Promoted member to subadmin",
-    sangha: "Shanti Sangha",
-    time: "2h ago",
-  },
-  {
-    id: 2,
-    actor: "Superadmin",
-    action: "Created new admin account",
-    sangha: "—",
-    time: "5h ago",
-  },
-  {
-    id: 3,
-    actor: "Admin - Kavita",
-    action: "Approved subadmin request",
-    sangha: "Prem Sangha",
-    time: "1d ago",
-  },
-];
-
-export default function Overview() {
+export default function Overview({ onNavigate }) {
+  const [reportOpen, setReportOpen] = useState(false);
   const [stats, setStats] = useState({
     totalAdmins: null,
     totalSanghas: null,
@@ -48,9 +29,8 @@ export default function Overview() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
-  const fetchStats = async () => {
+  const fetchStats = useCallback(async () => {
     try {
-      setLoading(true);
       const res = await api.get("/overview")
       setStats(res.data);
       setError(null);
@@ -61,14 +41,26 @@ export default function Overview() {
     } finally {
       setLoading(false);
     }
-  };
-
-  useEffect(() => {
-    fetchStats();
   }, []);
 
+  useEffect(() => {
+    void Promise.resolve().then(fetchStats);
+  }, [fetchStats]);
+
   return (
-    <div className="sa-page">
+    <div className="sa-page sa-overview-page">
+      <div className="sa-overview-actions">
+        <button
+          id="sangha-report-launcher"
+          type="button"
+          className="sa-btn-primary"
+          onClick={() => setReportOpen(true)}
+        >
+          <FileSpreadsheet size={17} />
+          Sangha&apos;s Report
+        </button>
+        <ResolutionFeature />
+      </div>
       {error && <p className="sa-error">{error}</p>}
 
       <div className="sa-stats-grid">
@@ -109,18 +101,13 @@ export default function Overview() {
         />
       </div>
 
-      <div className="sa-section">
-        <h2 className="sa-section__title">Recent Activity</h2>
-        <DataTable
-          columns={[
-            { key: "actor", label: "Actor" },
-            { key: "action", label: "Action" },
-            { key: "sangha", label: "Sangha" },
-            { key: "time", label: "Time" },
-          ]}
-          rows={recentActivity}
-        />
-      </div>
+      <SanghaInsights
+        onNavigate={onNavigate}
+        onViewAll={() => setReportOpen(true)}
+      />
+      {reportOpen && (
+        <SanghaReportModal onClose={() => setReportOpen(false)} />
+      )}
     </div>
   );
 }

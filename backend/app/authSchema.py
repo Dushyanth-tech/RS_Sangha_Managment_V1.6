@@ -45,6 +45,33 @@ class LoginUser(BaseModel):
     password: str
 
 
+class ForgotPasswordRequest(BaseModel):
+    phone: str = Field(..., min_length=10, max_length=10, pattern=r"^\d{10}$")
+
+
+class VerifyResetOtpRequest(BaseModel):
+    phone: str = Field(..., min_length=10, max_length=10, pattern=r"^\d{10}$")
+    otp: str = Field(..., min_length=6, max_length=6, pattern=r"^\d{6}$")
+
+
+class CompletePasswordResetRequest(BaseModel):
+    reset_token: str = Field(..., min_length=32, max_length=128)
+    new_password: str = Field(..., min_length=8, max_length=128)
+    confirm_password: str = Field(..., min_length=8, max_length=128)
+
+    @field_validator("new_password")
+    @classmethod
+    def validate_new_password(cls, value: str) -> str:
+        return validate_password_strength(value)
+
+    @field_validator("confirm_password")
+    @classmethod
+    def validate_password_confirmation(cls, value: str, info) -> str:
+        if "new_password" in info.data and value != info.data["new_password"]:
+            raise ValueError("Passwords do not match.")
+        return value
+
+
 class GoogleAuthRequest(BaseModel):
     credential: str = Field(..., min_length=1, max_length=8192)
 
@@ -58,6 +85,21 @@ class SettingsProfileUpdate(BaseModel):
         value = value.strip()
         if not value:
             raise ValueError("Full name cannot be blank.")
+        return value
+
+
+class SupportRequestCreate(BaseModel):
+    full_name: str = Field(..., min_length=1, max_length=100)
+    email: EmailStr = Field(..., max_length=254)
+    subject: str = Field(..., min_length=1, max_length=200)
+    message: str = Field(..., min_length=1, max_length=5000)
+
+    @field_validator("full_name", "subject", "message")
+    @classmethod
+    def validate_nonblank_text(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("This field cannot be blank.")
         return value
 
 
@@ -99,10 +141,6 @@ class PasswordResetRequest(BaseModel):
 class NotificationPreferencesUpdate(BaseModel):
     in_app_notifications: bool
     email_notifications: bool = False
-    payment_reminders: bool
-    attendance_notifications: bool
-    emergency_request_updates: bool
-    loan_repayment_reminders: bool
     account_verification_updates: bool
     important_announcements: bool
 
@@ -269,77 +307,6 @@ class SanghaSavingsAccountCreate(BaseModel):
     ifsc: str
     branch: str = Field(..., min_length=2)
     account_type: str = "Savings"
-
-class CibilUpdate(BaseModel):
-    score: int = Field(..., ge=300, le=900)
-
-class FundRequestCreate(BaseModel):
-    # Only the amount and the reason come from the browser. The salary, score, balances and limits
-    # are always read from the database on the server.
-    amount: Decimal = Field(..., gt=0, max_digits=12, decimal_places=2)
-    reason: str = Field(..., min_length=10, max_length=500)
-
-
-class FundRequestReview(BaseModel):
-    action: Literal["start_review", "approve", "reject"]
-    approved_amount: Decimal | None = Field(None, gt=0, max_digits=12, decimal_places=2)
-    reason: str | None = Field(None, max_length=255)
-
-
-class FundRepaymentCreate(BaseModel):
-    principal: Decimal = Field(..., ge=0, max_digits=12, decimal_places=2)
-    interest: Decimal = Field(0, ge=0, max_digits=12, decimal_places=2)
-    is_on_time: bool = True
-
-
-class FundPaymentCreate(BaseModel):
-    request_id: int
-    kind: Literal["interest", "principal"]
-    amount: Decimal = Field(..., gt=0, max_digits=12, decimal_places=2)
-    reference: str = Field(..., min_length=6, max_length=60)
-
-
-class FundPaymentConfirm(BaseModel):
-    is_on_time: bool = True
-
-
-class FundPaymentReject(BaseModel):
-    reason: str = Field(..., min_length=3, max_length=255)
-
-class ContributionCreate(BaseModel):
-    # Contributions are weekly. The server decides which week is being paid (the current one);
-    # an older client that still sends "dates" is simply ignored.
-    dates: list[date] | None = None
-    reference: str = Field(..., min_length=6, max_length=60)
-
-
-class MemberBankBalanceSnapshotResponse(BaseModel):
-    id: int
-    balance: Decimal
-    recorded_at: datetime
-    source: str
-
-    model_config = {"from_attributes": True}
-
-
-class MemberBankBalanceSnapshotCreateResponse(BaseModel):
-    snapshot: MemberBankBalanceSnapshotResponse
-    created: bool
-
-
-class MemberAvailableBalanceSnapshotResponse(BaseModel):
-    id: int
-    balance: Decimal
-    recorded_at: datetime
-
-    model_config = {"from_attributes": True}
-
-
-class MemberAvailableBalanceSnapshotCreateResponse(BaseModel):
-    snapshot: MemberAvailableBalanceSnapshotResponse
-    created: bool
-
-
 class EmploymentProfileUpdate(BaseModel):
     employment_type: Literal["house_wife", "other"]
     professional: str | None = None
@@ -349,55 +316,3 @@ class EmploymentProfileUpdate(BaseModel):
         max_digits=12,
         decimal_places=2,
     )
-
-
-class CreditScoreFactor(BaseModel):
-    key: str
-    label: str
-    weight: int                                   # percent of the total score
-    status: Literal["calculated", "insufficient"]
-    score: float | None                           # 0-100, None when insufficient
-    reliable: bool                                # enough evidence to count towards a reliable score
-    detail: str
-
-
-class CreditScoreLoan(BaseModel):
-    request_id: int
-    amount: float
-    status: str
-    disbursed_at: datetime | None
-    outstanding_principal: float
-    interest_cycles_due: int
-    interest_cycles_overdue: int
-    next_interest_due: datetime | None
-    first_overdue_due: datetime | None = None     # the first interest due date that passed unpaid
-    interest_shortfall: float = 0.0               # interest still missing on that loan
-
-
-class CreditScoreResponse(BaseModel):
-    """RS-Sangha INTERNAL score. Not an official CIBIL / TransUnion score."""
-    score: int | None
-    min_score: int
-    max_score: int
-    category: str | None                          # only when status == "sufficient"
-    status: Literal["sufficient", "provisional", "insufficient_data"]
-    coverage_percent: int
-    first_activity_date: date | None
-    missing: list[str] = []
-    calculated_at: datetime
-    factors: list[CreditScoreFactor] = []
-    loans: list[CreditScoreLoan] = []
-
-
-class AttendanceMark(BaseModel):
-    member_id: int
-    present: bool
-
-
-class AttendanceSubmit(BaseModel):
-    meeting_date: date
-    records: list[AttendanceMark] = Field(..., min_length=1, max_length=500)
-
-
-class AttendanceUpdate(BaseModel):
-    records: list[AttendanceMark] = Field(..., min_length=1, max_length=500)

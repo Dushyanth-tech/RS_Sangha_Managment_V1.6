@@ -67,7 +67,6 @@ export default function ProfileWizard({ onBack }) {
 
   const [fieldErrors, setFieldErrors] = useState({});
   const [formError, setFormError] = useState("");
-  const [savingStep1, setSavingStep1] = useState(false);
   const [saving, setSaving] = useState(false);
   const [success, setSuccess] = useState(false);
   const [editMode, setEditMode] = useState(false);
@@ -80,9 +79,6 @@ export default function ProfileWizard({ onBack }) {
   useEffect(() => {
     const loadProfile = async () => {
       try {
-        setLoading(true);
-        setLoadError("");
-
         const res = await getProfileWizard();
         const { profile, banking } = res.data;
 
@@ -782,7 +778,6 @@ if (profile?.has_id_proof_image) {
               <button
                 className="pw-btn-outline"
                 onClick={onBack}
-                disabled={savingStep1}
               >
                 Cancel
               </button>
@@ -790,7 +785,6 @@ if (profile?.has_id_proof_image) {
               <button
                 className="pw-btn-primary"
                 onClick={goNext}
-                disabled={savingStep1}
               >
                 Save & Next
               </button>

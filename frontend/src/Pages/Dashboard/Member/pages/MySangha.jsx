@@ -1,7 +1,6 @@
-import React, { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   Building2,
-  X,
   Users,
   Loader2,
   MapPin,
@@ -25,11 +24,8 @@ export default function MySangha() {
   const [membersError, setMembersError] = useState("");
 
   // Fetch logged-in member's Sangha(s)
-  const fetchSanghas = async () => {
+  const fetchSanghas = useCallback(async () => {
     try {
-      setLoading(true);
-      setError("");
-
       const response = await api.get("/member/my-sangha");
       const data = response.data;
       const sanghaList = Array.isArray(data) ? data : (data.sanghas ?? []);
@@ -43,11 +39,11 @@ export default function MySangha() {
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    fetchSanghas();
-  }, []);
+    void Promise.resolve().then(fetchSanghas);
+  }, [fetchSanghas]);
 
   // Fetch members and open modal
   const handleViewMembers = async (sangha) => {

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import api from "../../../../api/axiosInstance"; // ⚠️ verify this matches your actual folder depth
 
 export default function AddMembersModal({ sangha, onClose, onMemberAdded }) {
@@ -8,9 +8,8 @@ export default function AddMembersModal({ sangha, onClose, onMemberAdded }) {
   const [addingId, setAddingId] = useState(null);
   const debounceRef = useRef(null);
 
-  const fetchMembers = async (q) => {
+  const fetchMembers = useCallback(async (q) => {
     try {
-      setLoading(true);
       const res = await api.get(`/users/search`, {
         params: { q, role: "member" },
       });
@@ -20,11 +19,6 @@ export default function AddMembersModal({ sangha, onClose, onMemberAdded }) {
     } finally {
       setLoading(false);
     }
-  };
-
-  // Load all members immediately on open
-  useEffect(() => {
-    fetchMembers("");
   }, []);
 
   // Debounced search on typing
@@ -34,7 +28,7 @@ export default function AddMembersModal({ sangha, onClose, onMemberAdded }) {
       fetchMembers(query);
     }, 350);
     return () => clearTimeout(debounceRef.current);
-  }, [query]);
+  }, [query, fetchMembers]);
 
   const handleAdd = async (member) => {
     try {
@@ -43,6 +37,7 @@ export default function AddMembersModal({ sangha, onClose, onMemberAdded }) {
         member_id: member.id,
       });
       onMemberAdded(sangha.id, res.data.membersCount);
+      setLoading(true);
       fetchMembers(query); // refresh so the row flips from Add to Member/Added state
     } catch (error) {
       console.error("Error adding member:", error);
@@ -67,7 +62,10 @@ export default function AddMembersModal({ sangha, onClose, onMemberAdded }) {
             className="sa-input"
             placeholder="Search by name, email or phone..."
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              setLoading(true);
+              setQuery(e.target.value);
+            }}
             autoFocus
           />
 

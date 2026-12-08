@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import api from "../../../../../api/axiosInstance"; // ⚠️ verify this matches this file's actual depth
 import "./RemoveAdminModal.css";
 
@@ -12,9 +12,8 @@ export default function RemoveAdminModal({ admin, onClose, onRemoved }) {
   const [error, setError] = useState(null);
   const wrapperRef = useRef(null);
 
-  const fetchManagedSanghas = async () => {
+  const fetchManagedSanghas = useCallback(async () => {
     try {
-      setLoading(true);
       const res = await api.get(`/admins/${admin.id}/sanghas`);
       setSanghas(res.data);
     } catch (error) {
@@ -23,11 +22,11 @@ export default function RemoveAdminModal({ admin, onClose, onRemoved }) {
     } finally {
       setLoading(false);
     }
-  };
+  }, [admin.id]);
 
   useEffect(() => {
-    fetchManagedSanghas();
-  }, []);
+    void Promise.resolve().then(fetchManagedSanghas);
+  }, [fetchManagedSanghas]);
 
   useEffect(() => {
     const handleClickOutside = (e) => {

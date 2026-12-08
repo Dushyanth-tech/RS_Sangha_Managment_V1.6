@@ -1,4 +1,3 @@
-import React from "react";
 import { X, Users, Loader2 } from "lucide-react";
 import "../pages/MySangha.css";
 

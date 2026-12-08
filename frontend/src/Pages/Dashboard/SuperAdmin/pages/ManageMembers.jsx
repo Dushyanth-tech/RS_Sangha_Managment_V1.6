@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import api from "../../../../api/axiosInstance"; // ⚠️ verify this matches this file's actual depth
 import DataTable from "../../../../Common_Component/DataTable";
 import "../SuperAdminDashboard.css";
@@ -32,10 +32,8 @@ export default function ManageMembers() {
   const [verifying, setVerifying] = useState(false);
   const [verifyError, setVerifyError] = useState("");
 
-  const fetchMembers = async () => {
+  const fetchMembers = useCallback(async () => {
     try {
-      setFetching(true);
-      setFetchError("");
       const res = await api.get(`/superadmin/members`);
       setMembers(res.data);
     } catch (error) {
@@ -44,11 +42,11 @@ export default function ManageMembers() {
     } finally {
       setFetching(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    fetchMembers();
-  }, []);
+    void Promise.resolve().then(fetchMembers);
+  }, [fetchMembers]);
 
   // Revoke any blob URLs still held from a previous member before loading new ones
   const clearImages = () => {
@@ -119,7 +117,6 @@ export default function ManageMembers() {
   // Revoke any lingering blob URLs if the component itself unmounts mid-view
   useEffect(() => {
     return () => clearImages();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const handleVerify = async () => {

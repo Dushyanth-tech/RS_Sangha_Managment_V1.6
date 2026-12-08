@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   X,
   CheckCircle2,
@@ -71,8 +71,6 @@ export default function AccountStatusModal({ onClose, onNavigate }) {
 
     const load = async () => {
       try {
-        setLoading(true);
-        setLoadError("");
         const res = await api.get("/me/account-status");
         if (!cancelled) setStatus(res.data);
       } catch (err) {

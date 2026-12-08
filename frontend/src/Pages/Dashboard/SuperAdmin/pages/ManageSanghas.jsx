@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import api from "../../../../api/axiosInstance"; // ⚠️ verify this matches this file's actual depth
 import DataTable from "../../../../Common_Component/DataTable";
 import CreateSanghaModal from "../Modal/CreateSanghaModal";
@@ -19,9 +19,8 @@ export default function ManageSanghas() {
     setTimeout(() => setToast(null), 3000);
   };
 
-  const fetchSanghas = async () => {
+  const fetchSanghas = useCallback(async () => {
     try {
-      setFetching(true);
       const res = await api.get(`/sanghas`);
       setSanghas(res.data);
     } catch (error) {
@@ -29,14 +28,15 @@ export default function ManageSanghas() {
     } finally {
       setFetching(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    fetchSanghas();
-  }, []);
+    void Promise.resolve().then(fetchSanghas);
+  }, [fetchSanghas]);
 
   const handleCreated = () => {
     setShowCreateModal(false);
+    setFetching(true);
     fetchSanghas();
     showToast("Sangha created successfully");
   };
@@ -45,12 +45,27 @@ export default function ManageSanghas() {
   const handleCloseEditModal = () => setEditTarget(null);
 
   const handleChanged = () => {
+    setFetching(true);
     fetchSanghas();
   };
 
-  const filteredSanghas = sanghas.filter((s) =>
-    s.name.toLowerCase().includes(search.toLowerCase()),
-  );
+  const filteredSanghas = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    if (!query) return sanghas;
+
+    return sanghas
+      .map((sangha, index) => {
+        const name = String(sangha.name || "").trim().toLowerCase();
+        const matchPosition = name.indexOf(query);
+        const priority = name === query ? 0 : matchPosition === 0 ? 1 : matchPosition > 0 ? 2 : -1;
+        return { sangha, index, matchPosition, priority };
+      })
+      .filter(({ priority }) => priority >= 0)
+      .sort((a, b) => a.priority - b.priority
+        || (a.priority === 2 ? a.matchPosition - b.matchPosition : 0)
+        || a.index - b.index)
+      .map(({ sangha }) => sangha);
+  }, [sanghas, search]);
 
   return (
     <div className="sa-page">
@@ -83,7 +98,7 @@ export default function ManageSanghas() {
           ]}
           rows={filteredSanghas}
           emptyText={
-            fetching ? "Loading..." : search ? "No sanghas match your search" : "No records found"
+            fetching ? "Loading..." : search.trim() ? "No Sanghas found" : "No records found"
           }
           actions={(row) => (
             <button className="sa-btn-outline" onClick={() => handleOpenEditModal(row)}>

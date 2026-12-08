@@ -5,6 +5,7 @@
 
 .mn-page {
   padding: 28px;
+  --dashboard-heading-top-inset: 28px;
   display: flex;
   flex-direction: column;
   gap: 28px;
@@ -691,6 +692,7 @@
 @media (max-width: 640px) {
   .mn-page {
     padding: 18px;
+    --dashboard-heading-top-inset: 18px;
     gap: 20px;
   }
 

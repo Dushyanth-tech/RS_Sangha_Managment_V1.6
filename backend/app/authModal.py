@@ -57,6 +57,9 @@ class User(Base):
     google_email_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
     role: Mapped[Role] = mapped_column(Enum(Role), default=Role.member)
+    admin_since: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, default=None
+    )
     isVerified: Mapped[bool] = mapped_column(Boolean, default=False)
     isActive: Mapped[bool] = mapped_column(Boolean, default=True)
 
@@ -86,6 +89,8 @@ class User(Base):
     sangha_id: Mapped[int | None] = mapped_column(ForeignKey("sanghas.id"), nullable=True)
     # When the member was added to their current sangha (NULL if added before this column existed)
     sangha_joined_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
         # Entered by admin/superadmin from a real report. Never calculated here.
     cibil_score: Mapped[int | None] = mapped_column(Integer, nullable=True)
     cibil_updated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
@@ -110,68 +115,22 @@ class User(Base):
     sangha: Mapped["Sanghas"] = relationship(
         back_populates="members", foreign_keys=[sangha_id]
     )
-    bank_balance_snapshots: Mapped[list["MemberBankBalanceSnapshot"]] = relationship(
-        back_populates="member"
-    )
-    available_balance_snapshots: Mapped[list["MemberAvailableBalanceSnapshot"]] = relationship(
-        back_populates="member"
-    )
 
 
-class MemberBankBalanceSnapshot(Base):
-    __tablename__ = "member_bank_balance_snapshots"
+class PasswordResetChallenge(Base):
+    __tablename__ = "password_reset_challenges"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    member_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
-    balance: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
-    recorded_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False
-    )
-    source: Mapped[str] = mapped_column(String(80), nullable=False)
-    source_reference: Mapped[str] = mapped_column(String(128), nullable=False)
-
-    member: Mapped["User"] = relationship(back_populates="bank_balance_snapshots")
-
-    __table_args__ = (
-        Index(
-            "ix_member_bank_balance_snapshots_member_recorded_at",
-            "member_id",
-            "recorded_at",
-        ),
-        UniqueConstraint(
-            "member_id",
-            "source",
-            "source_reference",
-            name="uq_member_bank_snapshot_source_reference",
-        ),
-    )
-
-
-class MemberAvailableBalanceSnapshot(Base):
-    __tablename__ = "member_available_balance_snapshots"
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    member_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
-    balance: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
-    recorded_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False
-    )
-    snapshot_day: Mapped[date] = mapped_column(Date, nullable=False)
-
-    member: Mapped["User"] = relationship(back_populates="available_balance_snapshots")
-
-    __table_args__ = (
-        Index(
-            "ix_member_available_balance_snapshots_member_recorded_at",
-            "member_id",
-            "recorded_at",
-        ),
-        UniqueConstraint(
-            "member_id",
-            "snapshot_day",
-            name="uq_member_available_balance_snapshot_day",
-        ),
-    )
+    identifier_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    requester_hash: Mapped[str | None] = mapped_column(String(64), index=True, nullable=True)
+    last_request_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=True)
+    otp_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    otp_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    otp_sent_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    reset_token_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    reset_token_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
 class Sanghas(Base):
@@ -203,7 +162,6 @@ class Sanghas(Base):
         uselist=False,
         cascade="all, delete-orphan",
     )
-    
 
 
 class SubAdminRequest(Base):
@@ -296,10 +254,6 @@ class UserNotificationPreferences(Base):
     )
     in_app_notifications: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     email_notifications: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    payment_reminders: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
-    attendance_notifications: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
-    emergency_request_updates: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
-    loan_repayment_reminders: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     account_verification_updates: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     important_announcements: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 
@@ -385,53 +339,6 @@ class SanghaSavingsAccount(Base):
         back_populates="savings_account",
     )
 
-class LoanStatus(str, enum.Enum):
-    pending = "Pending"        # member asked for a loan
-    approved = "Approved"      # approved, money not yet given
-    rejected = "Rejected"
-    disbursed = "Disbursed"    # money given: this is when debt starts
-    closed = "Closed"          # fully repaid
-
-
-class Loan(Base):
-    __tablename__ = "loans"
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    member_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
-    sangha_id: Mapped[int] = mapped_column(ForeignKey("sanghas.id"), index=True)
-
-    amount_requested: Mapped[float] = mapped_column(Numeric(12, 2))
-    amount_approved: Mapped[float | None] = mapped_column(Numeric(12, 2), nullable=True)
-    purpose: Mapped[str | None] = mapped_column(Text, nullable=True)
-
-    status: Mapped[LoanStatus] = mapped_column(Enum(LoanStatus), default=LoanStatus.pending)
-    requested_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
-    reviewed_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
-    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
-    rejection_reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    disbursed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
-    closed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
-
-    __table_args__ = (
-        CheckConstraint("amount_requested > 0", name="ck_loan_amount_positive"),
-    )
-
-
-class LoanRepayment(Base):
-    """Without this, debt could never go back down."""
-    __tablename__ = "loan_repayments"
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    loan_id: Mapped[int] = mapped_column(ForeignKey("loans.id"), index=True)
-    amount: Mapped[float] = mapped_column(Numeric(12, 2))
-    paid_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
-    recorded_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
-
-    __table_args__ = (
-        CheckConstraint("amount > 0", name="ck_repayment_positive"),
-    )
-
-
 class VerificationRequest(Base):
     __tablename__ = "verification_requests"
 
@@ -452,171 +359,150 @@ class VerificationRequest(Base):
         ),
     )
 
-class FundRequestStatus(str, enum.Enum):
-    pending = "Pending"
-    under_review = "Under Review"
-    approved = "Approved"
-    rejected = "Rejected"
-    disbursed = "Disbursed"
-    repaying = "Repaying"
-    completed = "Completed"
-
-
-class FundRequest(Base):
-    """Member emergency money request: Sangha Savings -> Member. NOT the Sangha bank loan."""
-    __tablename__ = "fund_requests"
+class ResolutionRecord(Base):
+    """A member's financial resolution for one Sangha transaction date."""
+    __tablename__ = "resolution_records"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    member_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
-    sangha_id: Mapped[int] = mapped_column(ForeignKey("sanghas.id"), index=True)
-
-    amount_requested: Mapped[Decimal] = mapped_column(Numeric(12, 2))
-    amount_approved: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
-    monthly_salary: Mapped[Decimal] = mapped_column(Numeric(12, 2))
-    reason: Mapped[str] = mapped_column(Text)
-
-    status: Mapped[FundRequestStatus] = mapped_column(Enum(FundRequestStatus), default=FundRequestStatus.pending)
-    requested_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
-    reviewed_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
-    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
-    rejection_reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    disbursed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
-    completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
-
-    # JSON written by the server when the request is submitted: RS-Sangha score, balance limit and
-    # the eligibility breakdown at that moment, so reviewers see what the system saw.
-    eligibility_snapshot: Mapped[str | None] = mapped_column(Text, nullable=True)
+    transaction_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    sangha_id: Mapped[int] = mapped_column(
+        ForeignKey("sanghas.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    member_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    savings_amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    sangha_loan: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    service_charges: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    loan_repayment: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    sangha_expenses: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    other_income: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    loan_approval_distribution: Mapped[Decimal] = mapped_column(
+        Numeric(12, 2), nullable=False
+    )
+    total_amount_transaction: Mapped[Decimal] = mapped_column(
+        Numeric(12, 2), nullable=False
+    )
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
+    updated_by: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, default=datetime.utcnow
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow
+    )
 
     __table_args__ = (
-        CheckConstraint("amount_requested > 0", name="ck_fund_request_amount_positive"),
-        # A member can have only one open request at a time (stops double submits at DB level)
-        Index(
-            "uq_one_open_fund_request", "member_id", unique=True,
-            postgresql_where=text("status IN ('pending','under_review','approved')"),
+        UniqueConstraint(
+            "transaction_date",
+            "sangha_id",
+            "member_id",
+            name="uq_resolution_date_sangha_member",
+        ),
+        CheckConstraint(
+            "savings_amount >= 0 AND sangha_loan >= 0 AND service_charges >= 0 "
+            "AND loan_repayment >= 0 AND sangha_expenses >= 0 AND other_income >= 0 "
+            "AND loan_approval_distribution >= 0 AND total_amount_transaction >= 0",
+            name="ck_resolution_amounts_nonnegative",
+        ),
+        CheckConstraint(
+            "total_amount_transaction = savings_amount + sangha_loan + service_charges "
+            "+ loan_repayment + sangha_expenses + other_income "
+            "+ loan_approval_distribution",
+            name="ck_resolution_total_matches_amounts",
         ),
     )
 
 
-class FundRepayment(Base):
-    __tablename__ = "fund_repayments"
+class SanghaTransaction(Base):
+    """Permanent financial transaction record with historical display snapshots."""
+
+    __tablename__ = "sangha_transactions"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    request_id: Mapped[int] = mapped_column(ForeignKey("fund_requests.id"), index=True)
-    sangha_id: Mapped[int] = mapped_column(ForeignKey("sanghas.id"), index=True)
-    member_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
-    principal: Mapped[Decimal] = mapped_column(Numeric(12, 2))
-    interest: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=0)
-    is_on_time: Mapped[bool] = mapped_column(Boolean, default=True)
-    paid_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
-    recorded_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
-
-    __table_args__ = (
-        CheckConstraint("principal >= 0 AND interest >= 0 AND principal + interest > 0", name="ck_fund_repayment_amount"),
+    transaction_date: Mapped[date] = mapped_column(Date, nullable=False)
+    sangha_id: Mapped[int] = mapped_column(ForeignKey("sanghas.id"), nullable=False)
+    sangha_code: Mapped[str | None] = mapped_column(String(7), nullable=True)
+    sangha_name: Mapped[str] = mapped_column(String(50), nullable=False)
+    member_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
+    member_name: Mapped[str] = mapped_column(String(50), nullable=False)
+    savings_amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    sangha_loan: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    service_charges: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    loan_repayment: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    sangha_expenses: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    other_income: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    loan_approval_distribution: Mapped[Decimal] = mapped_column(
+        Numeric(12, 2), nullable=False
+    )
+    total_amount_transaction: Mapped[Decimal] = mapped_column(
+        Numeric(12, 2), nullable=False
+    )
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, default=datetime.utcnow, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        nullable=False,
+        default=datetime.utcnow,
+        onupdate=datetime.utcnow,
+        server_default=func.now(),
     )
 
 
-class FundTransaction(Base):
-    """Ledger of money movement. kind: disbursement | repayment | interest"""
-    __tablename__ = "fund_transactions"
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    sangha_id: Mapped[int] = mapped_column(ForeignKey("sanghas.id"), index=True)
-    member_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
-    request_id: Mapped[int] = mapped_column(ForeignKey("fund_requests.id"), index=True)
-    kind: Mapped[str] = mapped_column(String(20))
-    amount: Mapped[Decimal] = mapped_column(Numeric(12, 2))
-    created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
-
-
-class FundPayment(Base):
-    """A payment the member says they made. It counts only after an admin confirms it."""
-    __tablename__ = "fund_payments"
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    request_id: Mapped[int] = mapped_column(ForeignKey("fund_requests.id"), index=True)
-    sangha_id: Mapped[int] = mapped_column(ForeignKey("sanghas.id"), index=True)
-    member_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
-    kind: Mapped[str] = mapped_column(String(10))            # "interest" | "principal"
-    amount: Mapped[Decimal] = mapped_column(Numeric(12, 2))
-    reference: Mapped[str] = mapped_column(String(60))       # UPI / bank transaction ID
-    status: Mapped[str] = mapped_column(String(12), default="Pending")   # Pending | Confirmed | Rejected
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
-    reviewed_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
-    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
-    rejection_reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    sangha: Mapped["Sanghas"] = relationship(
+        "Sanghas", foreign_keys=[sangha_id]
+    )
+    member: Mapped["User"] = relationship("User", foreign_keys=[member_id])
+    creator: Mapped["User"] = relationship("User", foreign_keys=[created_by])
 
     __table_args__ = (
-        CheckConstraint("amount > 0", name="ck_fund_payment_amount_positive"),
-        # One waiting payment per member per type: stops double submits at DB level
-        Index(
-            "uq_one_pending_fund_payment", "member_id", "kind", unique=True,
-            postgresql_where=text("status = 'Pending'"),
+        UniqueConstraint(
+            "transaction_date",
+            "sangha_id",
+            "member_id",
+            name="uq_sangha_txn_date_sangha_member",
         ),
-    )
-
-class Contribution(Base):
-    """A member's weekly Sangha contribution, confirmed by an admin before it counts."""
-    __tablename__ = "contributions"
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    batch_id: Mapped[str] = mapped_column(String(36), index=True)     # rows paid together share one batch
-    member_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
-    sangha_id: Mapped[int] = mapped_column(ForeignKey("sanghas.id"), index=True)
-    for_date: Mapped[date] = mapped_column(Date)
-    amount: Mapped[Decimal] = mapped_column(Numeric(12, 2))
-    reference: Mapped[str] = mapped_column(String(60))                # UPI / bank transaction ID
-    status: Mapped[str] = mapped_column(String(12), default="Pending")   # Pending | Confirmed | Rejected
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
-    reviewed_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
-    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
-    rejection_reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
-
-    __table_args__ = (
-        CheckConstraint("amount > 0", name="ck_contribution_amount_positive"),
-        # A day can be paid once. A rejected day can be paid again.
-        Index(
-            "uq_contribution_day", "member_id", "for_date", unique=True,
-            postgresql_where=text("status IN ('Pending','Confirmed')"),
+        CheckConstraint(
+            "savings_amount >= 0 AND sangha_loan >= 0 AND service_charges >= 0 "
+            "AND loan_repayment >= 0 AND sangha_expenses >= 0 AND other_income >= 0 "
+            "AND loan_approval_distribution >= 0 AND total_amount_transaction >= 0",
+            name="ck_sangha_transactions_amounts_nonnegative",
         ),
+        CheckConstraint(
+            "total_amount_transaction = savings_amount + sangha_loan + service_charges "
+            "+ loan_repayment + sangha_expenses + other_income "
+            "+ loan_approval_distribution",
+            name="ck_sangha_transactions_total_matches_amounts",
+        ),
+        Index(
+            "ix_sangha_transactions_sangha_date",
+            "sangha_id",
+            "transaction_date",
+        ),
+        Index(
+            "ix_sangha_transactions_member_date",
+            "member_id",
+            "transaction_date",
+        ),
+        Index("ix_sangha_transactions_created_by", "created_by"),
     )
 
 
-class AttendanceSession(Base):
-    """One attendance sheet: a Sangha's meeting on one date, taken by the Sangha's admin."""
-    __tablename__ = "attendance_sessions"
+class SupportRequest(Base):
+    __tablename__ = "support_requests"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    sangha_id: Mapped[int] = mapped_column(ForeignKey("sanghas.id"), index=True)
-    meeting_date: Mapped[date] = mapped_column(Date)
-    fine_per_head: Mapped[Decimal] = mapped_column(Numeric(8, 2))      # fixed when the sheet is created
-    taken_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
-    updated_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
-    updated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
-
-    records: Mapped[list["AttendanceRecord"]] = relationship(
-        back_populates="session", cascade="all, delete-orphan"
+    full_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    email: Mapped[str] = mapped_column(String(254), nullable=False)
+    subject: Mapped[str] = mapped_column(String(200), nullable=False)
+    message: Mapped[str] = mapped_column(Text, nullable=False)
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
     )
 
     __table_args__ = (
-        UniqueConstraint("sangha_id", "meeting_date", name="uq_attendance_sangha_date"),
-    )
-
-
-class AttendanceRecord(Base):
-    """One member's attendance on one sheet. Absent members carry the fine."""
-    __tablename__ = "attendance_records"
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    session_id: Mapped[int] = mapped_column(ForeignKey("attendance_sessions.id", ondelete="CASCADE"), index=True)
-    member_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
-    present: Mapped[bool] = mapped_column(Boolean)
-    fine_amount: Mapped[Decimal] = mapped_column(Numeric(8, 2), default=0)   # 0 when present
-
-    session: Mapped["AttendanceSession"] = relationship(back_populates="records")
-
-    __table_args__ = (
-        UniqueConstraint("session_id", "member_id", name="uq_attendance_session_member"),
-        CheckConstraint("fine_amount >= 0", name="ck_attendance_fine_non_negative"),
+        Index("ix_support_requests_created_by_created_at", "created_by", "created_at"),
     )

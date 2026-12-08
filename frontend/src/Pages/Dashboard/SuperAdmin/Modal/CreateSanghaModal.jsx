@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef } from "react";
 import api from "../../../../api/axiosInstance"; // ⚠️ verify depth
 
 export default function CreateSanghaModal({ onClose, onCreated }) {
@@ -25,7 +25,6 @@ export default function CreateSanghaModal({ onClose, onCreated }) {
     if (debounceRef.current) clearTimeout(debounceRef.current);
 
     if (!adminQuery.trim()) {
-      setAdminResults([]);
       return;
     }
 
@@ -104,7 +103,10 @@ export default function CreateSanghaModal({ onClose, onCreated }) {
                 className="sa-input"
                 placeholder="Search admin by name..."
                 value={adminQuery}
-                onChange={(e) => setAdminQuery(e.target.value)}
+                onChange={(e) => {
+                  setAdminQuery(e.target.value);
+                  if (!e.target.value.trim()) setAdminResults([]);
+                }}
               />
               {searchingAdmin && <div className="sa-table__empty">Searching...</div>}
               {adminResults.length > 0 && (

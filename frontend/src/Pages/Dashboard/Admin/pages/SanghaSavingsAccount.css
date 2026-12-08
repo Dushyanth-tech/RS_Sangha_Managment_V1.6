@@ -6,6 +6,7 @@
   width: 100%;
   min-height: 100%;
   padding: 28px;
+  --dashboard-heading-top-inset: 28px;
   box-sizing: border-box;
   background: #f8f7fb;
 }
@@ -779,6 +780,7 @@
 @media (max-width: 900px) {
   .savings-page {
     padding: 20px;
+    --dashboard-heading-top-inset: 20px;
   }
 
   .account-form {
@@ -798,6 +800,7 @@
 @media (max-width: 650px) {
   .savings-page {
     padding: 14px;
+    --dashboard-heading-top-inset: 14px;
   }
 
   .savings-header {

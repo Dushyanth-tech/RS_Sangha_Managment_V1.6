@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import DataTable from "../../../../Common_Component/DataTable";
 import api from "../../../../api/axiosInstance";
 import "./SanghaSavingsAccount.css";
@@ -18,8 +18,8 @@ const SanghaSavingsAccount = () => {
 
   const [members, setMembers] = useState([]);
 
-  const [loadingSanghas, setLoadingSanghas] = useState(false);
-  const [loadingAccounts, setLoadingAccounts] = useState(false);
+  const [loadingSanghas, setLoadingSanghas] = useState(true);
+  const [loadingAccounts, setLoadingAccounts] = useState(true);
   const [loadingMembers, setLoadingMembers] = useState(false);
   const [creatingAccount, setCreatingAccount] = useState(false);
 
@@ -41,11 +41,11 @@ const SanghaSavingsAccount = () => {
   // ERROR MESSAGE
   // ============================================================
 
-  const getErrorMessage = (err, fallback = "Something went wrong.") => {
+  const getErrorMessage = useCallback((err, fallback = "Something went wrong.") => {
     const detail = err?.response?.data?.detail;
     if (Array.isArray(detail)) return detail.map((d) => d.msg).join(", ");
     return detail || err?.response?.data?.message || err?.message || fallback;
-  };
+  }, []);
 
   // ============================================================
   // FETCH SANGHAS
@@ -55,11 +55,8 @@ const SanghaSavingsAccount = () => {
   // No duplicate Sangha endpoint is created.
   // ============================================================
 
-  const fetchSanghas = async () => {
+  const fetchSanghas = useCallback(async () => {
     try {
-      setLoadingSanghas(true);
-      setError("");
-
       const response = await api.get("/sanghas");
 
       const data = Array.isArray(response.data)
@@ -74,7 +71,7 @@ const SanghaSavingsAccount = () => {
     } finally {
       setLoadingSanghas(false);
     }
-  };
+  }, [getErrorMessage]);
 
   // ============================================================
   // FETCH SAVINGS ACCOUNTS
@@ -83,11 +80,8 @@ const SanghaSavingsAccount = () => {
   // No fake/default accounts.
   // ============================================================
 
-  const fetchSavingsAccounts = async () => {
+  const fetchSavingsAccounts = useCallback(async () => {
     try {
-      setLoadingAccounts(true);
-      setError("");
-
       const response = await api.get("/sangha-savings-accounts");
 
       const data = Array.isArray(response.data)
@@ -102,16 +96,18 @@ const SanghaSavingsAccount = () => {
     } finally {
       setLoadingAccounts(false);
     }
-  };
+  }, [getErrorMessage]);
 
   // ============================================================
   // INITIAL LOAD
   // ============================================================
 
   useEffect(() => {
-    fetchSanghas();
-    fetchSavingsAccounts();
-  }, []);
+    void Promise.resolve().then(() => {
+      fetchSanghas();
+      fetchSavingsAccounts();
+    });
+  }, [fetchSanghas, fetchSavingsAccounts]);
 
   // ============================================================
   // SANGHAS AVAILABLE FOR CREATION
@@ -303,6 +299,8 @@ const SanghaSavingsAccount = () => {
       // GET REAL DATA FROM DATABASE AGAIN
       // --------------------------------------------------------
 
+      setLoadingAccounts(true);
+      setError("");
       await fetchSavingsAccounts();
 
       // --------------------------------------------------------
@@ -406,7 +404,6 @@ const SanghaSavingsAccount = () => {
     setMembersError("");
   };
 
-  // ============================================================
   // MAIN TABLE COLUMNS
   // ============================================================
 

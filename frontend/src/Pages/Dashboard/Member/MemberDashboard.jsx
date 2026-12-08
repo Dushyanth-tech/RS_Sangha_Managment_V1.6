@@ -1,14 +1,10 @@
-import React, { useState, useEffect, useRef } from "react";
+import { useCallback, useState, useEffect, useRef } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import api from "../../../api/axiosInstance"; // ⚠️ verify this matches this file's actual depth
 import {
   House,
-  Building2,
   Bell,
   ChevronDown,
-  Wallet,
-  Landmark,
-  CreditCard,
   Settings,
   User,
   ShieldCheck,
@@ -22,8 +18,6 @@ import "./MemberDashboard.css";
 import HomePage from "./pages/HomePage";
 import ProfileWizard from "./pages/ProfileWizard";
 import MySangha from "./pages/MySangha";
-import MyPayments from "./pages/MyPayments";
-import SanghaSavings from "./pages/SanghaSavings";
 import SettingsPage from "./pages/SettingsPage";
 import HelpSupport from "./pages/HelpSupport";
 import Notifications from "./pages/Notifications";
@@ -33,8 +27,6 @@ import EmploymentProfileModal from "./Modal/EmploymentProfileModal";
 // Settings moved into the profile dropdown
 const NAV_ITEMS = [
   { key: "home", label: "Home", icon: House },
-  { key: "payments", label: "My Payments", icon: Wallet },
-  { key: "savings", label: "Sangha Savings", icon: Landmark },
   { key: "notifications", label: "Notifications", icon: Bell },
 ];
 
@@ -45,8 +37,6 @@ export default function MemberDashboard() {
   const [page, setPage] = useState(() =>
     location.state?.completeProfile ? "profile" : "home",
   );
-  const [openSavingsRequest, setOpenSavingsRequest] = useState(false);
-  const [sanghasName, setSanghasName] = useState("");
   const [showAccountStatus, setShowAccountStatus] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [showEmploymentProfileModal, setShowEmploymentProfileModal] =
@@ -78,10 +68,8 @@ export default function MemberDashboard() {
 
   const unreadNotifications = notifications.filter((n) => !n.isRead).length;
 
-  const fetchNotifications = async () => {
+  const fetchNotifications = useCallback(async () => {
     try {
-      setNotifLoading(true);
-      setNotifError("");
       const res = await api.get(`/me/notifications`);
       setNotifications(res.data);
     } catch (error) {
@@ -92,22 +80,10 @@ export default function MemberDashboard() {
     } finally {
       setNotifLoading(false);
     }
-  };
-
-  // Fetch logged-in member's Sangha(s)
-  const fetchSanghas = async () => {
-    try {
-      const response = await api.get("/member/my-sangha");
-      const data = response.data;
-      setSanghasName(data?.[0]?.name || "");
-    } catch (err) {
-      console.error("Failed to fetch Sanghas:", err);
-    }
-  };
+  }, []);
 
   useEffect(() => {
-    fetchNotifications();
-    fetchSanghas();
+    void Promise.resolve().then(fetchNotifications);
 
     let active = true;
 
@@ -131,7 +107,7 @@ export default function MemberDashboard() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [fetchNotifications]);
 
   const handleMarkRead = async (notification) => {
     if (notification.isRead) return;
@@ -181,8 +157,7 @@ export default function MemberDashboard() {
     .toUpperCase();
 
   // Navigation
-  const handleNavigation = (selectedPage, options = {}) => {
-    setOpenSavingsRequest(Boolean(options.openRequest));
+  const handleNavigation = (selectedPage) => {
     setPage(selectedPage);
     setMenuOpen(false);
     setMobileMenuOpen(false);
@@ -194,14 +169,7 @@ export default function MemberDashboard() {
   };
 
   const PAGES = {
-    home: () => <HomePage user={user} onNavigate={handleNavigation} />,
-    payments: () => <MyPayments />,
-    savings: () => (
-      <SanghaSavings
-        openRequest={openSavingsRequest}
-        onRequestOpened={() => setOpenSavingsRequest(false)}
-      />
-    ),
+    home: () => <HomePage user={user} />,
     settings: () => (
       <SettingsPage
         user={user}

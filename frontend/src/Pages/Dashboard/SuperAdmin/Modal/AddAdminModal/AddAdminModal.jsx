@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef } from "react";
 import api from "../../../../../api/axiosInstance"; // ⚠️ verify this matches this file's actual depth
 import "./AddAdminModal.css";
 
@@ -29,7 +29,6 @@ export default function AddAdminModal({ onClose, onAssigned }) {
     }
 
     if (!query.trim()) {
-      setResults([]);
       return;
     }
 

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import api from "../../../../api/axiosInstance"; // ⚠️ verify depth
 
 export default function RemoveMembersModal({ sangha, onClose, onMemberRemoved }) {
@@ -9,9 +9,8 @@ export default function RemoveMembersModal({ sangha, onClose, onMemberRemoved })
   const [removedIds, setRemovedIds] = useState(new Set());
   const debounceRef = useRef(null);
 
-  const fetchMembers = async (q) => {
+  const fetchMembers = useCallback(async (q) => {
     try {
-      setLoading(true);
       const res = await api.get(`/sanghas/${sangha.id}/members`, {
         params: { q },
       });
@@ -21,11 +20,7 @@ export default function RemoveMembersModal({ sangha, onClose, onMemberRemoved })
     } finally {
       setLoading(false);
     }
-  };
-
-  useEffect(() => {
-    fetchMembers("");
-  }, []);
+  }, [sangha.id]);
 
   useEffect(() => {
     if (debounceRef.current) clearTimeout(debounceRef.current);
@@ -33,7 +28,7 @@ export default function RemoveMembersModal({ sangha, onClose, onMemberRemoved })
       fetchMembers(query);
     }, 350);
     return () => clearTimeout(debounceRef.current);
-  }, [query]);
+  }, [query, fetchMembers]);
 
   const handleRemove = async (member) => {
     try {
@@ -62,7 +57,10 @@ export default function RemoveMembersModal({ sangha, onClose, onMemberRemoved })
             className="sa-input"
             placeholder="Search by name, email or phone..."
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              setLoading(true);
+              setQuery(e.target.value);
+            }}
             autoFocus
           />
 

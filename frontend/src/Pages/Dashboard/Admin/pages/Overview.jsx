@@ -4,32 +4,27 @@
  * Shows, for the sanghas managed by the logged-in admin:
  *   - membership and seat capacity
  *   - savings account balances
- *   - loan (fund) requests and approvals
- *   - weekly money flow (confirmed transactions only)
  *
  * Data sources
  *   GET /sanghas                       sangha list with member counts
  *   GET /admin-requests/pending-count  admin requests awaiting super admin
- *   GET /admin/overview                savings, loans and weekly money flow
+ *   GET /admin/overview                savings accounts
  */
 
-import React, { useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   AlertCircle,
-  BadgeCheck,
   Building2,
   Check,
   ClipboardList,
-  HandCoins,
+  FileSpreadsheet,
   PiggyBank,
-  UserCheck,
   Users,
 } from "lucide-react";
 import {
   Bar,
   BarChart,
   CartesianGrid,
-  Legend,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -37,6 +32,8 @@ import {
 } from "recharts";
 
 import api from "../../../../api/axiosInstance";
+import ResolutionFeature from "../../../../Common_Component/ResolutionFeature";
+import SanghaReportModal from "../../../../Common_Component/SanghaReportModal";
 import "./Overview.css";
 
 /* =========================================================
@@ -46,12 +43,8 @@ import "./Overview.css";
 /** Matches the 20-member limit enforced by the backend. */
 const SANGHA_CAPACITY = 20;
 
-/** Number of weeks shown in the money flow chart. */
-const WEEKS_SHOWN = 8;
-
 const COLORS = {
   primary: "#4f46a5",
-  primarySoft: "#c7c3ee",
 };
 
 /* =========================================================
@@ -79,18 +72,11 @@ const formatINR = (amount) =>
     maximumFractionDigits: 2,
   })}`;
 
-/** Compact axis label, e.g. 12500 -> ₹13k */
-const formatAxisINR = (value) =>
-  value >= 1000 ? `₹${Math.round(value / 1000)}k` : `₹${value}`;
-
 const pluralize = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
 /** The API may return camelCase or snake_case member counts. */
 const getMembersCount = (sangha) =>
   Number(sangha.membersCount ?? sangha.members_count ?? 0);
-
-const sumBy = (items, key) =>
-  items.reduce((total, item) => total + Number(item[key] || 0), 0);
 
 /* =========================================================
    DATA HOOKS
@@ -126,8 +112,8 @@ function useApiData(url, select) {
   return state;
 }
 
-/** Finance data for the selected sangha ("" = all managed sanghas). */
-function useAdminOverview(sanghaId) {
+/** Savings-account data for the admin's managed sanghas. */
+function useAdminOverview() {
   const [state, setState] = useState({
     data: null,
     loading: true,
@@ -136,15 +122,9 @@ function useAdminOverview(sanghaId) {
 
   useEffect(() => {
     let cancelled = false;
-    setState((prev) => ({ ...prev, loading: true, failed: false }));
 
     api
-      .get("/admin/overview", {
-        params: {
-          weeks: WEEKS_SHOWN,
-          ...(sanghaId ? { sangha_id: sanghaId } : {}),
-        },
-      })
+      .get("/admin/overview")
       .then((res) => {
         if (!cancelled)
           setState({ data: res.data, loading: false, failed: false });
@@ -157,7 +137,7 @@ function useAdminOverview(sanghaId) {
     return () => {
       cancelled = true;
     };
-  }, [sanghaId]);
+  }, []);
 
   return state;
 }
@@ -287,22 +267,34 @@ function EmptyState({ icon: Icon, title, text }) {
    SECTION COMPONENTS
 ========================================================= */
 
-function Header({ greeting, firstName, sanghaLine }) {
+function Header({ greeting, firstName, sanghaLine, onReportClick }) {
   return (
     <header className="ao-header">
-      <p className="ao-header__eyebrow">Admin Dashboard</p>
+      <div className="ao-header__content">
+        <p className="ao-header__eyebrow">Admin Dashboard</p>
 
-      <h1 className="ao-header__title">
-        {greeting}
-        {firstName ? `, ${firstName}` : ""}
-      </h1>
+        <h1 className="ao-header__title">
+          {greeting}
+          {firstName ? `, ${firstName}` : ""}
+        </h1>
 
-      {sanghaLine && (
-        <p className="ao-header__sub">
-          <Building2 size={15} strokeWidth={2} />
-          <span>{sanghaLine}</span>
-        </p>
-      )}
+        {sanghaLine && (
+          <p className="ao-header__sub">
+            <Building2 size={15} strokeWidth={2} />
+            <span>{sanghaLine}</span>
+          </p>
+        )}
+      </div>
+
+      <button
+        id="sangha-report-launcher"
+        type="button"
+        className="sa-btn-primary ao-report-button"
+        onClick={onReportClick}
+      >
+        <FileSpreadsheet size={17} />
+        Sangha&apos;s Report
+      </button>
     </header>
   );
 }
@@ -370,121 +362,6 @@ function MembershipChart({ sanghas, totalMembers, loading, failed }) {
           <div className="ao-chart-card__badge">
             <Users size={16} />
             <span>{totalMembers} members</span>
-          </div>
-        </div>
-        {body}
-      </div>
-    </section>
-  );
-}
-
-function SanghaFilter({ sanghas, value, onChange }) {
-  if (sanghas.length < 2) return null;
-
-  return (
-    <div className="ao-filter">
-      <label htmlFor="ao-sangha-filter">Money overview for</label>
-      <select
-        id="ao-sangha-filter"
-        className="ao-select"
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-      >
-        <option value="">All my sanghas</option>
-        {sanghas.map((s) => (
-          <option key={s.id} value={s.id}>
-            {s.name}
-          </option>
-        ))}
-      </select>
-    </div>
-  );
-}
-
-function MoneyFlowChart({ weekly, scopeName, loading, failed }) {
-  const periodTotal = sumBy(weekly, "total");
-  const periodIn = sumBy(weekly, "moneyIn");
-  const periodOut = sumBy(weekly, "moneyOut");
-
-  let body;
-  if (loading) {
-    body = <ChartMessage loading>Loading weekly transactions...</ChartMessage>;
-  } else if (failed) {
-    body = <ChartMessage>Unable to load transaction data.</ChartMessage>;
-  } else if (periodTotal === 0) {
-    body = (
-      <ChartMessage>
-        No confirmed money transactions in the last {WEEKS_SHOWN} weeks.
-      </ChartMessage>
-    );
-  } else {
-    body = (
-      <>
-        <div className="ao-chart">
-          <ResponsiveContainer width="100%" height={300}>
-            <BarChart
-              data={weekly}
-              margin={{ top: 10, right: 10, left: 0, bottom: 10 }}
-            >
-              <CartesianGrid strokeDasharray="3 3" vertical={false} />
-              <XAxis
-                dataKey="label"
-                tick={{ fontSize: 12 }}
-                tickLine={false}
-                axisLine={false}
-              />
-              <YAxis
-                tick={{ fontSize: 12 }}
-                tickLine={false}
-                axisLine={false}
-                tickFormatter={formatAxisINR}
-              />
-              <Tooltip
-                cursor={{ opacity: 0.08 }}
-                labelFormatter={(label) => `Week of ${label}`}
-                formatter={(value, name) => [formatINR(value), name]}
-              />
-              <Legend iconType="circle" />
-              <Bar
-                dataKey="moneyIn"
-                name="Money in (contributions + repayments)"
-                fill={COLORS.primary}
-                radius={[6, 6, 0, 0]}
-                maxBarSize={32}
-              />
-              <Bar
-                dataKey="moneyOut"
-                name="Money out (loans given)"
-                fill={COLORS.primarySoft}
-                radius={[6, 6, 0, 0]}
-                maxBarSize={32}
-              />
-            </BarChart>
-          </ResponsiveContainer>
-        </div>
-
-        <p className="ao-chart-note">
-          Money in {formatINR(periodIn)} · Money out {formatINR(periodOut)} ·
-          Only confirmed transactions are counted. Weeks run Monday to Sunday.
-        </p>
-      </>
-    );
-  }
-
-  return (
-    <section className="ao-charts">
-      <div className="ao-chart-card">
-        <div className="ao-chart-card__header">
-          <div>
-            <p className="ao-chart-card__eyebrow">
-              Money Transactions · Last {WEEKS_SHOWN} weeks
-            </p>
-            <h2>Weekly Money Flow</h2>
-            <p className="ao-chart-card__sub">{scopeName}</p>
-          </div>
-          <div className="ao-chart-card__badge">
-            <HandCoins size={16} />
-            <span>{formatINR(periodTotal)} total</span>
           </div>
         </div>
         {body}
@@ -701,103 +578,12 @@ function SavingsSection({ savings, loading, failed }) {
   );
 }
 
-function LoanRequestsSection({ data, loading, failed }) {
-  const shared = { loading, failed };
-
-  return (
-    <FeatureSection
-      eyebrow="Loan Management"
-      title="Loan Requests"
-      text="Emergency fund requests raised by members of your Sanghas."
-      icon={HandCoins}
-    >
-      <div className="ao-feature-grid">
-        <SummaryCard
-          icon={HandCoins}
-          title="Total Requests"
-          value={data?.total ?? 0}
-          description={`${formatINR(data?.totalRequestedAmount)} requested`}
-          {...shared}
-        />
-        <SummaryCard
-          icon={ClipboardList}
-          title="Pending"
-          value={data?.pending ?? 0}
-          description="Waiting for review"
-          attention={(data?.pending ?? 0) > 0}
-          {...shared}
-        />
-        <SummaryCard
-          icon={Check}
-          title="Approved"
-          value={data?.approved ?? 0}
-          description="Approved so far"
-          {...shared}
-        />
-        <SummaryCard
-          icon={AlertCircle}
-          title="Rejected"
-          value={data?.rejected ?? 0}
-          description="Not approved"
-          {...shared}
-        />
-      </div>
-    </FeatureSection>
-  );
-}
-
-function LoanApprovalsSection({ data, loading, failed }) {
-  const shared = { loading, failed };
-
-  return (
-    <FeatureSection
-      eyebrow="Approval Management"
-      title="Loan Approvals"
-      text="Money approved, given out and paid back across your Sanghas."
-      icon={BadgeCheck}
-    >
-      <div className="ao-feature-grid">
-        <SummaryCard
-          icon={BadgeCheck}
-          title="Approved Amount"
-          value={formatINR(data?.approvedAmount)}
-          description="Total approved"
-          {...shared}
-        />
-        <SummaryCard
-          icon={HandCoins}
-          title="Given Out"
-          value={formatINR(data?.disbursedAmount)}
-          description="Sent to members"
-          {...shared}
-        />
-        <SummaryCard
-          icon={UserCheck}
-          title="Paid Back"
-          value={formatINR(data?.repaidAmount)}
-          description={`+ ${formatINR(data?.interestEarned)} interest`}
-          {...shared}
-        />
-        <SummaryCard
-          icon={AlertCircle}
-          title="Still Outstanding"
-          value={formatINR(data?.outstanding)}
-          description="Yet to be repaid"
-          attention={(data?.outstanding ?? 0) > 0}
-          {...shared}
-        />
-      </div>
-    </FeatureSection>
-  );
-}
-
 /* =========================================================
    PAGE
 ========================================================= */
 
 export default function Overview() {
-  const [selectedSangha, setSelectedSangha] = useState(""); // "" = all
-
+  const [reportOpen, setReportOpen] = useState(false);
   const sanghasQuery = useApiData("/sanghas", (d) =>
     Array.isArray(d) ? d : [],
   );
@@ -805,11 +591,11 @@ export default function Overview() {
     "/admin-requests/pending-count",
     (d) => d?.pending_count ?? 0,
   );
-  const financeQuery = useAdminOverview(selectedSangha);
+  const savingsQuery = useAdminOverview();
 
   const sanghas = sanghasQuery.data ?? [];
   const pendingCount = pendingQuery.data ?? 0;
-  const finance = financeQuery.data;
+  const savings = savingsQuery.data?.savings;
 
   /* ---- derived values ---- */
   const totalMembers = sanghas.reduce((sum, s) => sum + getMembersCount(s), 0);
@@ -818,13 +604,6 @@ export default function Overview() {
   const fullSanghas = sanghas.filter(
     (s) => getMembersCount(s) >= SANGHA_CAPACITY,
   ).length;
-
-  const weekly = finance?.weekly ?? [];
-  const thisWeek = weekly[weekly.length - 1];
-
-  const scopeName =
-    sanghas.find((s) => String(s.id) === String(selectedSangha))?.name ||
-    "All sanghas";
 
   const firstName = (getStoredUser().fullname || "").trim().split(" ")[0];
 
@@ -837,11 +616,11 @@ export default function Overview() {
   }
 
   const anyFailed =
-    sanghasQuery.failed || pendingQuery.failed || financeQuery.failed;
+    sanghasQuery.failed || pendingQuery.failed || savingsQuery.failed;
 
-  const financeProps = {
-    loading: financeQuery.loading,
-    failed: financeQuery.failed,
+  const savingsProps = {
+    loading: savingsQuery.loading,
+    failed: savingsQuery.failed,
   };
 
   return (
@@ -850,7 +629,9 @@ export default function Overview() {
         greeting={getGreeting()}
         firstName={firstName}
         sanghaLine={sanghaLine}
+        onReportClick={() => setReportOpen(true)}
       />
+      <ResolutionFeature />
 
       {anyFailed && (
         <div className="ao-alert" role="alert">
@@ -880,9 +661,9 @@ export default function Overview() {
         <StatTile
           icon={PiggyBank}
           label="Savings Accounts"
-          value={finance?.savings?.accountsCount ?? 0}
-          loading={financeQuery.loading && !finance}
-          failed={financeQuery.failed}
+          value={savings?.accountsCount ?? 0}
+          loading={savingsQuery.loading && !savings}
+          failed={savingsQuery.failed}
         />
         <StatTile
           icon={ClipboardList}
@@ -901,14 +682,6 @@ export default function Overview() {
         failed={sanghasQuery.failed}
       />
 
-      <SanghaFilter
-        sanghas={sanghas}
-        value={selectedSangha}
-        onChange={setSelectedSangha}
-      />
-
-      <MoneyFlowChart weekly={weekly} scopeName={scopeName} {...financeProps} />
-
       {/* Summary cards */}
       <section className="ao-summary-grid">
         <SummaryCard
@@ -926,22 +699,6 @@ export default function Overview() {
           description={`${sanghas.length - fullSanghas} with available seats`}
           loading={sanghasQuery.loading}
           failed={sanghasQuery.failed}
-        />
-        <SummaryCard
-          icon={PiggyBank}
-          title="Savings Balance"
-          value={formatINR(finance?.savings?.totalBalance)}
-          description={scopeName}
-          {...financeProps}
-        />
-        <SummaryCard
-          icon={HandCoins}
-          title="This Week's Transactions"
-          value={formatINR(thisWeek?.total)}
-          description={`In ${formatINR(thisWeek?.moneyIn)} · Out ${formatINR(
-            thisWeek?.moneyOut,
-          )}`}
-          {...financeProps}
         />
       </section>
 
@@ -971,9 +728,10 @@ export default function Overview() {
         </div>
       </div>
 
-      <SavingsSection savings={finance?.savings} {...financeProps} />
-      <LoanRequestsSection data={finance?.loanRequests} {...financeProps} />
-      <LoanApprovalsSection data={finance?.loanApprovals} {...financeProps} />
+      <SavingsSection savings={savings} {...savingsProps} />
+      {reportOpen && (
+        <SanghaReportModal onClose={() => setReportOpen(false)} />
+      )}
     </div>
   );
 }

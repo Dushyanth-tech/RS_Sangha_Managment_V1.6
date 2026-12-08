@@ -14,7 +14,7 @@ export default function ProtectedRoute({ children, allowedRoles }) {
     return <Navigate to="/auth" replace />;
   }
 
-  let user = null;
+  let user;
   try {
     user = JSON.parse(localStorage.getItem("user") || "null");
   } catch {
